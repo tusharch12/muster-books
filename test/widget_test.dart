@@ -1,30 +1,22 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// Smoke test: the whole app boots against the in-memory fakes, with no
+// Firebase and no network, and lands on the Today screen.
 
-import 'package:flutter/material.dart';
+import 'package:flutter_app/src/ui/app.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:flutter_app/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+  testWidgets('App boots to the Today screen with the five tabs',
+      (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(child: AttendanceApp()),
+    );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Attendance'), findsOneWidget);
+    for (final tab in ['Today', 'Workers', 'Register', 'Ledger', 'Settings']) {
+      expect(find.text(tab), findsWidgets, reason: 'missing $tab tab');
+    }
   });
 }
