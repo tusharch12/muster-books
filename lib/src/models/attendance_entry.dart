@@ -19,6 +19,7 @@ class AttendanceEntry {
     required this.markedAt,
     this.otHours = 0,
     this.note,
+    this.jobId,
     this.editedBy,
     this.editedAt,
     this.editCount = 0,
@@ -37,6 +38,15 @@ class AttendanceEntry {
   final double otHours;
 
   final String? note;
+
+  /// Which job or site this day's work was supplied to.
+  ///
+  /// Reserved, and unused by attendance itself. Job-work billing needs to ask
+  /// "how many worker-days did we supply to this client?", which the worker id
+  /// alone cannot answer. Nullable and additive now so that question stays
+  /// answerable later without migrating historical attendance.
+  final String? jobId;
+
   final String markedBy;
   final DateTime markedAt;
   final String? editedBy;
@@ -57,6 +67,7 @@ class AttendanceEntry {
     AttendanceStatus? status,
     double? otHours,
     String? note,
+    String? jobId,
     String? editedBy,
     DateTime? editedAt,
     int? editCount,
@@ -68,6 +79,7 @@ class AttendanceEntry {
         status: status ?? this.status,
         otHours: otHours ?? this.otHours,
         note: note ?? this.note,
+        jobId: jobId ?? this.jobId,
         markedBy: markedBy,
         markedAt: markedAt,
         editedBy: editedBy ?? this.editedBy,
@@ -84,6 +96,7 @@ class AttendanceEntry {
         'workedDays': status.workedDays,
         'otHours': otHours,
         'note': note,
+        'jobId': jobId,
         'markedBy': markedBy,
         'markedAt': markedAt,
         'editedBy': editedBy,
@@ -98,6 +111,7 @@ class AttendanceEntry {
         status: AttendanceStatus.fromCode(map['status'] as String? ?? 'A'),
         otHours: asDouble(map['otHours']),
         note: map['note'] as String?,
+        jobId: map['jobId'] as String?,
         markedBy: map['markedBy'] as String? ?? '',
         markedAt: asDateOrNull(map['markedAt']) ?? asDate(map['date']),
         editedBy: map['editedBy'] as String?,
