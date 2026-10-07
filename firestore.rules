@@ -1,0 +1,197 @@
+rules_version = '2';
+
+// =============================================================================
+// SECURITY MODEL - owner-only, one business per account
+// =============================================================================
+//
+// Every document lives under /businesses/{bizId}, and `bizId` IS the owner's
+// Firebase Auth uid (see FirebaseSessionRepository.bizIdForUid). So the whole
+// access question reduces to `request.auth.uid == bizId`, with no lookup
+// document and therefore no extra read charged on every rule evaluation.
+//
+// Everything outside /businesses/{bizId} is denied by default - there is no
+// top-level allow and no recursive wildcard anywhere in this file.
+//
+// WHY COLLECTIONS ARE LISTED ONE BY ONE, not with `match /{document=**}`:
+// Firestore grants access if ANY matching rule allows it. A recursive
+// wildcard under /businesses/{bizId} would therefore override the stricter
+// per-collection rules below (payroll locks, append-only wages, immutable
+// audit logs) and silently make them decorative. Enumerating is the only way
+// those invariants hold. A new collection must be added here or it is denied.
+//
+// INVARIANTS ENFORCED SERVER-SIDE (not just in the Dart layer):
+//   * wages are append-only      - amount/effectiveFrom/wageType immutable
+//   * attendance_log is append-only - no update, no delete, ever
+//   * payroll_audit is append-only  - no update, no delete, ever
+//   * a locked payroll (lockedAt set) can only be written by the unlock path
+//   * nothing is ever hard-deleted that payroll history depends on
+//
+// KNOWN LIMITATION - ledger balances.
+// `LedgerParty.balance` must equal sum(entries.signedAmount). Rules cannot
+// express that: a rule may only read a bounded number of documents and cannot
+// aggregate a subcollection. The invariant is held by the client transaction
+// in FirebaseLedgerRepository (entry write + FieldValue.increment in one
+// atomic unit) and is therefore only as strong as the app binary. Anyone with
+// the owner's credentials and a REST client could write an inconsistent
+// balance. Closing this properly needs a Cloud Function on
+// ledgers/{partyId}/entries/{entryId} onWrite that recomputes the parent, with
+// the `balance` field made rules-immutable from the client. Deliberately left
+// out for now: single-owner app, and FirebaseLedgerRepository.recomputeBalance
+// repairs drift.
+//
+// KNOWN LIMITATION - payroll unlock path.
+// The unlock rule below verifies the SHAPE of an unlock (lockedAt cleared, a
+// non-empty reason, the actor named), not that a matching payroll_audit
+// document was written in the same commit. Rules cannot see sibling writes in
+// a batch. The audit doc is batched with the unlock client-side, so the two
+// cannot come apart through the app; a hand-crafted REST call could unlock
+// without the audit row.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- helpers ------------------------------------------------------------
+
+    function isOwner(bizId) {
+      return request.auth != null && request.auth.uid == bizId;
+    }
+
+    // A locked payroll: lockedAt present and an actual timestamp.
+    // `.get(key, default)` throughout, because reading a field that is simply
+    // absent from a document is an evaluation error in rules, which would
+    // deny writes rather than fall through to the intended branch.
+    function isLockedPayroll() {
+      return resource.data.get('lockedAt', null) is timestamp;
+    }
+
+    // A write that is an unlock: clears the lock and records why and by whom.
+    function isUnlockWrite() {
+      return !(request.resource.data.get('lockedAt', null) is timestamp)
+          && request.resource.data.get('unlockReason', '') is string
+          && request.resource.data.get('unlockReason', '').size() > 0
+          && request.resource.data.get('unlockedBy', '') is string
+          && request.resource.data.get('unlockedBy', '').size() > 0
+          // The frozen figures themselves must not change on the way through.
+          && request.resource.data.get('workerId', '')
+             == resource.data.get('workerId', '')
+          && request.resource.data.get('cycleKey', '')
+             == resource.data.get('cycleKey', '')
+          && request.resource.data.get('netPay', 0)
+             == resource.data.get('netPay', 0);
+    }
+
+    // A wage update that leaves the rate itself untouched. Only `effectiveTo`
+    // (and optional notes) may move - this is how a raise closes the previous
+    // period without rewriting what it paid.
+    function isWageCloseOnly() {
+      return request.resource.data.get('amount', 0)
+             == resource.data.get('amount', 0)
+          && request.resource.data.get('wageType', '')
+             == resource.data.get('wageType', '')
+          && request.resource.data.get('effectiveFrom', null)
+             == resource.data.get('effectiveFrom', null);
+    }
+
+    // ---- the business document ---------------------------------------------
+
+    match /businesses/{bizId} {
+      allow read: if isOwner(bizId);
+
+      // Created on first sign-in; ownerUid must be the creator.
+      allow create: if isOwner(bizId)
+                    && request.resource.data.ownerUid == request.auth.uid;
+
+      // Ownership can never be transferred by an update.
+      allow update: if isOwner(bizId)
+                    && request.resource.data.ownerUid == resource.data.ownerUid;
+
+      // Deleting a business would orphan every subcollection silently.
+      allow delete: if false;
+
+      // ---- settings/config -------------------------------------------------
+
+      match /settings/{settingsDoc} {
+        allow read, create, update: if isOwner(bizId);
+        allow delete: if false;
+      }
+
+      // ---- workers and their append-only wages -----------------------------
+
+      match /workers/{workerId} {
+        allow read, create, update: if isOwner(bizId);
+        // Leaving sets exitDate + archived. Payroll history must survive.
+        allow delete: if false;
+
+        match /wages/{wageId} {
+          allow read, create: if isOwner(bizId);
+          allow update: if isOwner(bizId) && isWageCloseOnly();
+          // A deleted rate would silently re-price every past cycle it covered.
+          allow delete: if false;
+        }
+      }
+
+      // ---- attendance ------------------------------------------------------
+      //
+      // Document id is {workerId}_{yyyyMMdd}, so one worker cannot hold two
+      // marks for one day. Writes are allowed (a correction is normal) but an
+      // overwrite is audited into attendance_log by the client. Deletes are
+      // allowed because "clear the mark" is a real action - an unmarked day is
+      // meaningfully different from an absent one - and clearMark batches an
+      // audit log alongside the delete.
+
+      match /attendance/{entryId} {
+        allow read, write: if isOwner(bizId);
+      }
+
+      // ---- audit trails: append-only ---------------------------------------
+
+      match /attendance_log/{logId} {
+        allow read, create: if isOwner(bizId);
+        allow update, delete: if false;
+      }
+
+      match /payroll_audit/{auditId} {
+        allow read, create: if isOwner(bizId);
+        allow update, delete: if false;
+      }
+
+      // ---- holidays --------------------------------------------------------
+
+      match /holidays/{dateKey} {
+        allow read, write: if isOwner(bizId);
+      }
+
+      // ---- ledgers ---------------------------------------------------------
+      // See the "ledger balances" limitation at the top of this file.
+
+      match /ledgers/{partyId} {
+        allow read, create, update: if isOwner(bizId);
+        allow delete: if false;
+
+        match /entries/{entryId} {
+          allow read, create, delete: if isOwner(bizId);
+          // Editing an entry in place would desync the parent balance, which
+          // only moves by increments. Correct with an opposing entry.
+          allow update: if false;
+        }
+      }
+
+      // ---- payroll: the lock -----------------------------------------------
+
+      match /payrolls/{payrollId} {
+        allow read: if isOwner(bizId);
+        allow create: if isOwner(bizId);
+
+        // An unlocked result may be recomputed freely. A LOCKED one means
+        // money changed hands, so the only write that touches it is an
+        // unlock - which must clear lockedAt and carry a reason.
+        allow update: if isOwner(bizId)
+                      && (!isLockedPayroll() || isUnlockWrite());
+
+        // A locked cycle is the record of a payout; it is never removed.
+        allow delete: if isOwner(bizId) && !isLockedPayroll();
+      }
+    }
+  }
+}

@@ -1,0 +1,98 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+/// Every Firestore path the app uses, in one place.
+///
+/// The whole schema is nested under a single `/businesses/{bizId}` document.
+/// That is what makes the security rules a one-liner ("you may touch your own
+/// business and nothing else") and what keeps a future multi-business account
+/// from needing a migration.
+///
+/// ```
+/// /businesses/{bizId}                                     name, ownerUid, createdAt
+/// /businesses/{bizId}/settings/config                     BusinessSettings
+/// /businesses/{bizId}/workers/{workerId}                  Worker
+/// /businesses/{bizId}/workers/{workerId}/wages/{wageId}   Wage        (append-only)
+/// /businesses/{bizId}/attendance/{workerId}_{yyyyMMdd}    AttendanceEntry
+/// /businesses/{bizId}/attendance_log/{autoId}             AttendanceLog (append-only)
+/// /businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
+/// /businesses/{bizId}/ledgers/{partyId}                   LedgerParty
+/// /businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
+/// /businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
+/// /businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
+/// ```
+class FirestoreRefs {
+  FirestoreRefs(this.bizId, {FirebaseFirestore? firestore})
+      : db = firestore ?? FirebaseFirestore.instance;
+
+  /// Collection names, so a typo cannot drift between repository and rules.
+  static const String businessesCollection = 'businesses';
+  static const String settingsCollection = 'settings';
+  static const String settingsDocId = 'config';
+  static const String workersCollection = 'workers';
+  static const String wagesCollection = 'wages';
+  static const String attendanceCollection = 'attendance';
+  static const String attendanceLogCollection = 'attendance_log';
+  static const String holidaysCollection = 'holidays';
+  static const String ledgersCollection = 'ledgers';
+  static const String ledgerEntriesCollection = 'entries';
+  static const String payrollsCollection = 'payrolls';
+  static const String payrollAuditCollection = 'payroll_audit';
+
+  final String bizId;
+  final FirebaseFirestore db;
+
+  DocumentReference<Map<String, dynamic>> get business =>
+      db.collection(businessesCollection).doc(bizId);
+
+  DocumentReference<Map<String, dynamic>> get settings =>
+      business.collection(settingsCollection).doc(settingsDocId);
+
+  CollectionReference<Map<String, dynamic>> get workers =>
+      business.collection(workersCollection);
+
+  DocumentReference<Map<String, dynamic>> worker(String workerId) =>
+      workers.doc(workerId);
+
+  CollectionReference<Map<String, dynamic>> wages(String workerId) =>
+      worker(workerId).collection(wagesCollection);
+
+  CollectionReference<Map<String, dynamic>> get attendance =>
+      business.collection(attendanceCollection);
+
+  /// Composite id: `{workerId}_{yyyyMMdd}`, from
+  /// `AttendanceEntry.docIdFor`. Always addressed by id, never `add()`.
+  DocumentReference<Map<String, dynamic>> attendanceDoc(String docId) =>
+      attendance.doc(docId);
+
+  CollectionReference<Map<String, dynamic>> get attendanceLog =>
+      business.collection(attendanceLogCollection);
+
+  CollectionReference<Map<String, dynamic>> get holidays =>
+      business.collection(holidaysCollection);
+
+  DocumentReference<Map<String, dynamic>> holiday(String dateKey) =>
+      holidays.doc(dateKey);
+
+  CollectionReference<Map<String, dynamic>> get ledgers =>
+      business.collection(ledgersCollection);
+
+  DocumentReference<Map<String, dynamic>> ledgerParty(String partyId) =>
+      ledgers.doc(partyId);
+
+  CollectionReference<Map<String, dynamic>> ledgerEntries(String partyId) =>
+      ledgerParty(partyId).collection(ledgerEntriesCollection);
+
+  CollectionReference<Map<String, dynamic>> get payrolls =>
+      business.collection(payrollsCollection);
+
+  DocumentReference<Map<String, dynamic>> payroll(String payrollId) =>
+      payrolls.doc(payrollId);
+
+  CollectionReference<Map<String, dynamic>> get payrollAudit =>
+      business.collection(payrollAuditCollection);
+
+  /// A fresh auto id without writing anything, so a batch can reference a
+  /// document it is about to create.
+  String newId(CollectionReference<Map<String, dynamic>> collection) =>
+      collection.doc().id;
+}
