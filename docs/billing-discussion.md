@@ -2,6 +2,22 @@
 
 **Status: nothing is decided.** This document exists to help you decide.
 
+**Revision note (this version).** The first draft of this document was written
+before some of the code changed. Three things are different now, and this
+version has been corrected against the code as it actually stands:
+
+1. The ledger sign problem this document used to flag as unresolved is
+   **fixed**. See section 3.1 — it has moved from "a contradiction to settle"
+   to "settled, and here is exactly how to extend it to customers".
+2. A `jobId` field is now **reserved on `AttendanceEntry`**. The job-work
+   deadline this document used to shout about has been met. See section 3.3 for
+   what is reserved and what is still missing.
+3. **Login roles have just landed** (admin and normal user), in parallel with
+   this document. They create one new decision — see Fork 6 — and they create
+   one conflict with billing that we cannot resolve on our own. See 3.5.
+
+---
+
 ## Why this document exists
 
 Your description of the billing feature arrived cut off. All we received was:
@@ -16,7 +32,7 @@ So this document does three things:
 
 1. Lays out every plausible meaning of "billing", so you can point at the right one.
 2. Lists the scenarios and edge cases, so we catch the hard ones before coding.
-3. Ends with **6 questions**. Answer those 6 and we can build.
+3. Ends with **7 questions**. Answer those 7 and we can build.
 
 This is the same method we used for attendance. There we settled day-based
 marking, owner-only access, monthly + daily wage, and the calendar-days
@@ -37,23 +53,39 @@ Billing must fit on top of them, not fight them.
 | --- | --- |
 | Small business owner, India. Rupees, GST, WhatsApp sharing. | Your earlier description |
 | Firestore database, works offline, syncs later | Locked in attendance |
-| **Only the owner logs in.** No worker login, no customer login. | Locked in attendance |
 | A generic ledger already exists: `LedgerParty` + `LedgerEntry` | `lib/src/models/ledger.dart` |
 | Party types today: `worker`, `supplier` | `lib/src/core/enums.dart` |
 | Entry types today: `advance`, `fine`, `deduction`, `payment`, `bill`, `credit` | `lib/src/core/enums.dart` |
+| **The sign convention is now explicit and consistent: a positive balance always means the party owes the business.** | `LedgerDirection`, `LedgerEntryType.directionFor`, `LedgerParty.balance` — all three doc comments now agree |
 | **Balances are never typed in.** They are always added up from entries. | `LedgerParty.balance` doc comment |
 | `LedgerEntry` already has `refType` + `refId` to link back to its cause | `lib/src/models/ledger.dart` |
+| A ledger entry **cannot be edited in place** — the security rules forbid it. Corrections are opposing entries. | `firestore.rules`, `ledgers/{partyId}/entries` → `allow update: if false` |
+| `AttendanceEntry` has a reserved, nullable `jobId` | `lib/src/models/attendance_entry.dart` |
 | PDF + share packages are already installed (`pdf`, `printing`, `share_plus`) | `pubspec.yaml` |
+| `BusinessSettings` has **no GSTIN and no state code** | `lib/src/models/business_settings.dart` |
 | Feature 1 = attendance (being built now). Feature 3 = supplier ledger. | Project plan |
 
-Two things to notice, because they shape everything below:
+### Two facts that have changed since the first draft
+
+| Was | Is now |
+| --- | --- |
+| "Only the owner logs in. No second user." | **Roles exist.** `Role.admin` and `Role.user` in `lib/src/core/roles.dart`, with one capability getter per permission. `canCreateBills` is there, reserved, and `false` for `Role.user` today — nothing reads it. Sign-in is now email + password, not anonymous. |
+| "The ledger's sign convention contradicts its own doc comment." | **Resolved.** `defaultDirection` is deleted; `directionFor(party)` replaces it. Section 3.1 has the details. |
+| "`bizId` is the owner's uid." | **Ended in Dart** — `AppUser.bizId` is a stored field now. **Not yet ended in `firestore.rules`**, which still reduces all access to `request.auth.uid == bizId` and has no match block for `users`. See 3.5; this matters for billing. |
+
+Three things to notice, because they shape everything below:
 
 - **The ledger engine is already generic.** `LedgerRepository.watchParties()`
-  already takes a party type as a parameter. If billing means "customers owe
-  me money", we extend that engine. We do not build a second one.
-- **Nobody except you uses the app.** So an invoice cannot be "approved" by
-  anyone. There is no maker-checker. Any workflow we design has exactly one
-  human in it.
+  takes a party type as a parameter. If billing means "customers owe me
+  money", we extend that engine. We do not build a second one.
+- **The sign convention can now be trusted.** This matters more than it
+  sounds. It makes the cheapest billing option (Fork 2a — a ledger line, no
+  document) genuinely viable, because a balance now means one unambiguous
+  thing. In the first draft we could not recommend that option honestly.
+- **The security rules list every collection by name.** There is no
+  `match /{document=**}` anywhere in `firestore.rules`, on purpose. So a new
+  `customers`, `invoices` or `counters` collection is **denied until it is
+  added to the rules file**. Billing is not finished when the Dart compiles.
 
 ---
 
@@ -122,7 +154,7 @@ service, rent, AMC, security-guard contract.
 | The document | A normal invoice, generated on a schedule |
 | New data needed | Reading A **plus** a `RecurringProfile` (customer, amount, day of month, start, end) |
 | Ledger impact | Same as Reading A |
-| Size | Reading A **+ 20%**, and it needs a background job or an "generate this month's bills" button |
+| Size | Reading A **+ 20%**, and it needs a background job or a "generate this month's bills" button |
 
 Note: with no server, nothing can generate invoices while the app is closed.
 So this would be a **button you press** ("create October bills"), not true
@@ -138,13 +170,15 @@ your workers actually worked**, which the attendance feature already records.
 | --- | --- |
 | Who pays | Your client (a contractor, a factory, a site owner) |
 | The document | "Oct 2026, Site: Ansal Plaza — 8 mason-days @ ₹900 = ₹7,200; 22 helper-days @ ₹600 = ₹13,200" |
-| New data needed | Reading A **plus** a link from attendance to a site/job/customer |
+| New data needed | Reading A **plus** a `Job` model and a job-level billing rate |
 | Ledger impact | Same as Reading A |
-| Size | Reading A **+ 30%**, and **it changes the attendance data model** |
+| Size | Reading A **+ 30%** |
 
-**This is the one reading with a hard deadline.** See section 5 — if this is
-what you meant, attendance needs a field added *now*, while it is still being
-built. Later is expensive.
+**The deadline on this one has been met.** `AttendanceEntry.jobId` is now
+reserved, so the expensive part — changing the attendance record after months
+of data exists — is no longer a risk. Section 3.3 explains exactly what is
+reserved and what is still missing. It is no longer the most time-sensitive
+item in this document, but it is still the reading that costs the most.
 
 ### Reading F — Purchase bills from suppliers
 
@@ -154,7 +188,7 @@ You receive bills *from* the people you buy from, and track what you owe them.
 | --- | --- |
 | Who pays | **You** |
 | The document | Their invoice, which you just record (date, amount, bill number) |
-| New data needed | Almost nothing — `LedgerEntryType.bill` already exists for exactly this |
+| New data needed | Almost nothing — `LedgerEntryType.bill` already exists for exactly this, and `forParty(supplier)` already returns `[bill, payment, credit]` |
 | Ledger impact | This **is** the supplier ledger |
 | Size | **Zero extra.** This is already feature 3. |
 
@@ -169,7 +203,7 @@ three**, and we should talk about what feature 2 should be instead.
 | B Quotation → invoice | Customer (later) | No (for the quote) | Same as A | Yes | +25% |
 | C Counter quick-bill | Walk-in | Yes if GST-registered | Maybe | No | much smaller |
 | D Recurring | Regular customer | Yes | Same as A | Yes | +20% |
-| E Job work from attendance | Client | Yes | Same as A | Yes | +30%, **changes attendance** |
+| E Job work from attendance | Client | Yes | Same as A | Yes | +30% |
 | F Purchase bills | You | No | No (input side) | No — suppliers | already feature 3 |
 
 ---
@@ -243,8 +277,10 @@ better code; it is a property of working offline. So we must pick a strategy:
 Flagging it loudly because it is the kind of assumption that is invisible until
 it hurts.
 
-This single question — *how many devices will issue bills?* — is why "number
-of devices" is one of the 6 decision forks.
+**This assumption has got weaker, not stronger.** Roles have landed. The
+moment a second person can log in and create bills, "one device" stops being
+a safe default on its own — two people usually means two phones. Fork 5 and
+Fork 6 therefore have to be answered together.
 
 ### 2.3 Partial payments
 
@@ -267,7 +303,9 @@ people actually pay.
 Invoice ₹10,620. Customer pays ₹11,000.
 
 - The ledger handles this with no special case: balance goes to **−₹380**,
-  meaning you owe them ₹380 (or they have ₹380 credit with you).
+  meaning you owe them ₹380 (or they have ₹380 credit with you). Under the
+  now-settled convention, that negative number has exactly one meaning, which
+  is the point of fixing the convention.
 - A per-invoice model needs an explicit "unapplied amount" bucket.
 
 Separate case: the customer pays **before** any invoice exists (a deposit on an
@@ -286,9 +324,15 @@ also a deadline for declaring a credit note in your GST returns — broadly,
 the annual return, whichever is earlier. Confirm the current date with your CA;
 this deadline has been changed by amendment before.
 
-Good news: `LedgerEntryType.credit` already exists. The engine is ready. What
-is missing is the *document* side — a numbered credit note you can print and
-send.
+Good news: `LedgerEntryType.credit` already exists and the engine is ready.
+**One correction to the first draft, though:** `credit` currently resolves to
+`debit` for every party, which is right for a credit note *received from a
+supplier* and backwards for a credit note *issued to a customer*. See 3.1 —
+this is one of the three entry types that need attention when `customer` is
+added. The arithmetic is not free after all; it is cheap, but it is a change.
+
+What is genuinely missing is the *document* side — a numbered credit note you
+can print and send.
 
 Question for you: do returns actually happen in your business? For a service
 business they may be rare, and a plain discount on the next invoice is enough.
@@ -309,8 +353,10 @@ These are not the same thing, and the difference matters legally.
 and 46 but no 45, you will be asked to explain. The app should make silent
 deletion of an issued invoice **impossible** — not discouraged, impossible.
 
-This has a direct consequence for the existing code. `LedgerRepository` today
-exposes:
+This has a direct consequence for the existing code, in **two** places, and
+the first draft only named one of them.
+
+**In Dart.** `LedgerRepository` exposes:
 
 ```dart
 Future<void> deleteEntry(String partyId, String entryId);
@@ -318,7 +364,29 @@ Future<void> deleteEntry(String partyId, String entryId);
 
 That is fine for an advance given to a worker by mistake. It is **not** fine
 for an invoice entry. Either invoice-backed entries must refuse deletion, or
-billing must not use this method. This needs a decision — see section 5.
+billing must not use this method.
+
+**In the security rules.** `firestore.rules` currently says, for ledger
+entries:
+
+```
+allow read, create, delete: if isOwner(bizId);
+allow update: if false;
+```
+
+Two readings of that:
+
+- The good half: `update: if false` means a posted entry **cannot be quietly
+  edited**, server-side, by anyone. A wrong amount must be corrected with an
+  opposing entry. That is exactly the audit behaviour an invoice ledger wants,
+  and it is already enforced below the app, not just inside it.
+- The bad half: `delete` **is** allowed. So "deletion is impossible" is not
+  true today at the only layer where it would really hold. Making it true needs
+  a rules change of roughly the shape
+  `allow delete: if isOwner(bizId) && resource.data.get('refType','') != 'invoice'`.
+
+That is a change to a shared file that feature 3 also depends on, so it needs
+sequencing — see section 3.4.
 
 Practical rule we would recommend: an issued invoice can only be **cancelled**
 (if nothing has been paid against it and it is in the current period) or
@@ -337,10 +405,16 @@ Three places a discount can live:
 **LEGAL-ish:** a discount shown on the face of the invoice reduces the taxable
 value. A discount given *later* (a cash discount for early payment) generally
 does not, unless it was agreed before the supply and is linked to the invoice.
-This is a genuine trap. The safe design: **line-level discounts only.**
+This is a genuine trap, and the exact treatment is a question for your CA, not
+for us. The safe design: **line-level discounts only.**
 
 Assumption: you want simple line discounts, maybe a single invoice-level
 discount before tax. Please confirm.
+
+New since the first draft: a normal user may be creating the bill, so **who
+is allowed to discount** is now a question too. It is a preference, not a data-
+model fork — a discount limit is one number in settings — so it is not in Fork
+6. Mentioned here so it is not forgotten at build time.
 
 ### 2.8 Rounding
 
@@ -355,7 +429,9 @@ final total of ₹10,000.
 
 Design rules we recommend:
 - Store money as whole **paise integers**, not `double`. Note: the existing
-  ledger uses `double` for `amount`. That is a real inconsistency to settle.
+  ledger still uses `double` for `LedgerEntry.amount`. That inconsistency has
+  **not** been fixed and is still a real decision to settle — it is not part of
+  the sign-convention fix.
 - Round **once**, at the invoice total. Never round each line and add up.
 - Show the rounding as its own line so the arithmetic is checkable.
 
@@ -367,9 +443,9 @@ Asking anyway, because it is cheap to confirm now and extremely expensive to
 add later. If you ever export, or bill a foreign client, say so now and we will
 at least store a currency code on each invoice instead of assuming `₹`.
 
-`BusinessSettings` already has a `currencySymbol` field, so the display side is
-half-ready. True multi-currency (exchange rates, gain/loss) is a different and
-much larger thing.
+`BusinessSettings` already has a `currencySymbol` field (defaulting to `₹`), so
+the display side is half-ready. True multi-currency (exchange rates, gain/loss)
+is a different and much larger thing.
 
 ### 2.10 Taxes — GST
 
@@ -392,7 +468,7 @@ violation, not a cosmetic error.
 
 So: if you are not registered, or you are on composition, **the whole tax
 engine disappears** and billing becomes dramatically smaller. That is why GST
-status is one of the 6 forks.
+status is one of the forks.
 
 #### If you are registered under the regular scheme
 
@@ -401,7 +477,7 @@ honest minimum, not a wishlist:
 
 | Field | Notes |
 | --- | --- |
-| Your name, address, **GSTIN** | Must be stored in settings. **Not there today.** |
+| Your name, address, **GSTIN** | Must be stored in settings. **Not there today** — `BusinessSettings` has no GSTIN field. |
 | Serial number | Consecutive, unique in the FY, ≤16 chars (see 2.2) |
 | Date of issue | |
 | Customer name, address, **GSTIN** if registered | |
@@ -424,10 +500,14 @@ honest minimum, not a wishlist:
 So the app must know **your state** and **the customer's state**, and decide
 the split automatically. This means:
 
-- `BusinessSettings` needs your **state code**. It does not have one today.
+- `BusinessSettings` needs your **state code**. It does not have one today —
+  the model holds payroll policy only (weekly off, cycle start, divisor,
+  overtime multiplier, backdate window, sandwich rule, currency symbol).
 - `Customer` needs a **state** field, and a GSTIN if registered.
 - The invoice stores the split it actually used, forever — never recomputed
-  later, because tax rates change.
+  later, because tax rates change. This mirrors the rule attendance already
+  lives by: `Wage` is append-only so that a raise today cannot re-price last
+  month. Same principle, different feature.
 
 #### Inclusive vs exclusive pricing
 
@@ -495,7 +575,7 @@ opening balance is **an entry**, not a field. One dated entry, type
 `opening` (or an existing type with a note), on the day you start. Then the
 sum is still the truth. **Do not add an `openingBalance` field** to
 `LedgerParty` — that breaks the "balance is always derived" rule the ledger is
-built on.
+built on, which is stated in `LedgerParty.balance`'s own doc comment.
 
 Also worth deciding: can a walk-in cash customer be billed with **no master
 record at all**? For Reading C this is important — forcing a name slows the
@@ -540,8 +620,10 @@ Two possible designs:
    balance when cleared.
 
 The simple version is honest and much cheaper, and the reversing entry leaves
-a correct audit trail. Recommended unless cheques are a big part of your
-business.
+a correct audit trail. It also happens to be the only one the current rules
+allow cleanly: `allow update: if false` on entries means a "status moving
+through stages" model cannot edit the entry in place anyway. Recommended
+unless cheques are a big part of your business.
 
 Ask yourself: **do you actually receive cheques?** If it is all cash and UPI,
 this whole subsection disappears.
@@ -584,8 +666,11 @@ But mistakes happen. Realistic options, in order of correctness:
 
 Design recommendation: allow free editing of drafts, allow nothing but
 cancel/credit-note on issued invoices, and keep an edit log the way
-`AttendanceEntry` already does with `editedBy` / `editedAt` / `editCount`.
-That pattern is already established in this codebase — reuse it.
+`AttendanceEntry` already does with `editedBy` / `editedAt` / `editCount`, plus
+the separate append-only `AttendanceLog` collection for the full before/after
+trail. Both patterns are already established in this codebase, and
+`attendance_log` is already append-only in the security rules
+(`allow update, delete: if false`). Reuse the shape.
 
 ### 2.18 Smaller edge cases, listed for completeness
 
@@ -593,24 +678,37 @@ That pattern is already established in this codebase — reuse it.
 - Negative line (a returned item on the same bill) — allow or force a credit note?
 - Invoice dated in the past (you forgot to bill last week). Attendance already
   has `allowBackdateDays: 7` for exactly this problem. **Should billing reuse
-  that limit?** Note the collision: back-dating an invoice while numbers run
-  forward produces a bill numbered after a later date — which looks like
-  tampering. Safer rule: numbers follow *issue order*, not invoice date.
+  that setting, or get its own?** Note the collision: back-dating an invoice
+  while numbers run forward produces a bill numbered after a later date — which
+  looks like tampering. Safer rule: numbers follow *issue order*, not invoice
+  date.
 - Invoice dated in the future — block it.
 - Invoice crossing the financial year (dated 31 March, issued 2 April) — which
-  year's number series? (Answer: the invoice date's.)
+  year's number series? (Our recommendation: the invoice date's. Worth one
+  question to your CA.)
 - Same customer name twice ("Sharma Traders" x2). `Worker` already solved this
   with a short `code` field. Reuse the idea.
 - Deleting a customer who has invoices. `Worker` is never deleted, only
-  archived. **Customers must follow the same rule.**
+  archived — and `firestore.rules` enforces it with `allow delete: if false` on
+  `workers/{workerId}`. **Customers must follow the same rule, in the rules
+  file as well as in Dart.**
 - Customer phone number changed after the invoice was sent.
 - Rate changed since last invoice — does the new rate apply retroactively?
-  `Wage` already solved this with append-only, date-effective rates. The same
-  pattern works for item prices if you need price history.
+  `Wage` already solved this with append-only, date-effective rates, and
+  `isWageCloseOnly()` in the security rules stops an old rate's amount being
+  rewritten. The same pattern works for item prices if you need price history.
 - Two invoices to the same customer on the same day — fine, must be allowed.
 - Rounding a credit note (same rule as 2.8).
 - Very long item descriptions overflowing the PDF.
 - 50+ lines on one invoice — pagination and "continued" pages.
+- **New:** a bill created by a normal user while the admin is offline. Who can
+  edit it afterwards? Who can void it? And — the sharp one — does its ledger
+  entry get posted at all, given that `canRecordLedgerEntries` is false for a
+  normal user? See 3.5 and Fork 6.
+- **New:** every billing query needs a composite index in
+  `firestore.indexes.json` before it will run against real Firestore. The
+  attendance ones are already there; billing's are not. Small, but it is a
+  deploy step, not a code step.
 
 ---
 
@@ -619,87 +717,159 @@ That pattern is already established in this codebase — reuse it.
 This section is the most important technical part of the document, because it
 decides whether billing is a new silo or an extension of what exists.
 
-### 3.1 Extending the ledger to customers — the sign convention
+### 3.1 Extending the ledger to customers — the sign convention is now SETTLED
 
-The ledger engine should get a third party type. **It should not be rebuilt.**
+**This section used to describe a contradiction. It is fixed.** This is the
+single biggest change in this revision, so it is worth stating precisely what
+changed and what it buys you.
+
+#### What was wrong, and what was done about it
+
+`LedgerEntryType` used to carry a `defaultDirection` field — one fixed
+direction per entry type. That could not be right, because two entry types
+move the balance **opposite ways depending on whose account it is**. Paying a
+worker settles what they owe you. Paying a supplier settles what you owe them.
+One field cannot be correct for both, so anything trusting it showed the wrong
+sign for one of them.
+
+`defaultDirection` is **gone**. In its place:
 
 ```dart
-enum LedgerPartyType {
-  worker('worker'),
-  supplier('supplier'),
-  customer('customer'),   // proposed addition
-}
+LedgerDirection directionFor(LedgerPartyType party)
 ```
 
-Helpfully, `LedgerEntryType.forParty()` is a `switch` over `LedgerPartyType`
-with no default branch. Adding `customer` will therefore **fail to compile**
-until someone decides which entry types a customer can have. That is a good
-thing — the compiler forces the decision instead of letting it be forgotten.
+and the convention is now written down in three places that agree with each
+other — the `LedgerDirection` doc comment, the `LedgerParty.balance` doc
+comment, and `directionFor`'s own doc comment:
 
-Now the part that needs care. The arithmetic is in `LedgerEntry`:
+> **A positive balance means the party owes the business.** A negative balance
+> means the business owes the party. Only the sentence shown on screen changes
+> between party types, never the arithmetic.
+
+The arithmetic itself is unchanged and lives in one place:
 
 ```dart
 double get signedAmount =>
     direction == LedgerDirection.debit ? amount : -amount;
 ```
 
-So **debit adds to the balance, credit subtracts.** And the existing defaults are:
+So **debit adds to the balance, credit subtracts**, and here is what
+`directionFor` resolves to today:
 
-| Entry type | Default direction | Effect on balance |
-| --- | --- | --- |
-| `advance` | debit | +, increases |
-| `fine` | debit | + |
-| `deduction` | debit | + |
-| `payment` | debit | + |
-| `bill` | credit | −, decreases |
-| `credit` | credit | − |
-
-Read that as one uniform rule and it is consistent: **a positive balance means
-the party owes the business.** A supplier `bill` makes the balance negative
-(you owe them); paying them (`payment`, debit) brings it back toward zero. A
-worker `advance` makes it positive (they owe you).
-
-**But there is a documentation conflict that must be resolved before customers
-are added.** The doc comment on `LedgerParty.balance` says:
-
-> A positive `balance` means the worker owes the business (advances taken) **or
-> the business owes the supplier** (unpaid bills)
-
-Under the arithmetic above, the second half is backwards: an unpaid supplier
-bill produces a *negative* balance, not a positive one. So either the comment
-is loose wording for "a non-zero balance means money is outstanding", or the
-intended supplier convention is the opposite of the code.
-
-This matters for billing because **a customer invoice must push the balance in
-the opposite direction from a supplier bill**, and we cannot pick the right
-direction until we know which reading the supplier feature is implementing.
-This should be settled with whoever is building feature 3, not guessed at.
-
-Under the "positive = party owes the business" reading (which is what the code
-actually does), customer entries work out as:
-
-| What happened | Entry type | Direction | Effect |
+| Entry type | `worker` | `supplier` | Reading |
 | --- | --- | --- | --- |
-| You invoice a customer ₹10,620 | invoice | **debit** | +10,620 — they owe you |
-| Customer pays ₹5,000 | receipt | **credit** | −5,000 — balance 5,620 |
-| You issue a credit note ₹1,180 | credit | credit | −1,180 — balance 4,440 |
-| Customer pays ₹5,000 in advance before any bill | receipt | credit | −5,000 — you owe them goods |
+| `advance` | debit (+) | debit (+) | They owe us more |
+| `fine` | debit (+) | debit (+) | They owe us more |
+| `deduction` | debit (+) | debit (+) | They owe us more |
+| `bill` | credit (−) | credit (−) | We owe them (a bill received) |
+| `credit` | debit (+) | debit (+) | A credit note reduces what we owe them |
+| `payment` | **credit (−)** | **debit (+)** | **Party-dependent.** Paying a worker reduces what they owe us; paying a supplier reduces what we owe them. |
 
-Note what this means for the existing enum: **`bill` and `payment` have the
-wrong default direction for a customer.** `bill` defaults to credit (payable
-side); a sales invoice must be a debit. `payment` defaults to debit; money
-received from a customer must be a credit.
+And which types each party may use:
 
-Two ways to handle that:
+```dart
+static List<LedgerEntryType> forParty(LedgerPartyType party) =>
+    switch (party) {
+      LedgerPartyType.worker => [advance, fine, deduction, payment],
+      LedgerPartyType.supplier => [bill, payment, credit],
+    };
+```
+
+**Why this matters to billing, concretely.** A balance of `−₹380` on a customer
+now means one thing and only one thing: you owe them ₹380. Before the fix, a
+negative number needed a conversation to interpret. That is what makes the
+cheapest billing option in Fork 2 ("ledger line only, no document") honest
+rather than a trap — see section 5.
+
+#### How a `customer` party type extends this
+
+The pattern is not hypothetical. It already exists in code, in `payment`. A
+sales invoice to a customer and a bill from a supplier move the balance
+opposite ways **for exactly the same reason** that worker-payment and
+supplier-payment do: the money is flowing the other way.
+
+So every customer entry is the mirror of its supplier twin:
+
+| What happened | Direction | Effect on balance | Mirror of |
+| --- | --- | --- | --- |
+| You invoice a customer ₹10,620 | **debit** | +10,620 — they owe you | supplier `bill`, which is credit |
+| Customer pays you ₹5,000 | **credit** | −5,000 → balance ₹5,620 | supplier `payment`, which is debit |
+| You issue a credit note for ₹1,180 | **credit** | −1,180 → balance ₹4,440 | supplier `credit`, which is debit |
+| Customer pays ₹5,000 before any bill exists | **credit** | −5,000 — you owe them goods | (no supplier twin needed) |
+
+So **three** of the six existing entry types are party-dependent once customers
+exist: `bill`, `payment` and `credit`. Only `payment` is party-aware today.
+
+Three ways to implement it:
 
 | Option | How | Verdict |
 | --- | --- | --- |
-| **Add new entry types** — `invoice`, `receipt` | Each type keeps one honest default direction. `forParty(customer)` returns `[invoice, receipt, credit]`. | **Recommended.** Clear, and no existing behaviour changes. |
-| **Reuse `bill` / `payment`, override the direction per party** | `LedgerEntry` stores `direction` explicitly, so this works mechanically. | **Not recommended.** `defaultDirection` becomes a lie, and any UI that trusts it shows the wrong sign. |
+| **Add new entry types** — `invoice`, `receipt` — and make `credit` party-aware | `forParty(customer) => [invoice, receipt, credit]`. `directionFor` gains `invoice => debit`, `receipt => credit`, and `credit` becomes a party ternary like `payment` already is. | **Recommended.** Smallest honest change. The screen labels stay truthful ("Bill received" is wrong text for a sales invoice). |
+| **Reuse `bill` / `payment` / `credit`, made party-aware** | No new enum values. All three become party ternaries. | Works arithmetically, but `bill`'s label reads "Bill received" and `forParty` would hand a customer an entry type whose name describes the opposite transaction. Confusing on screen for no saving. |
+| **Fully distinct types** — `salesInvoice`, `receipt`, `salesCreditNote` | Nothing is party-dependent except the existing `payment`. | Most verbose enum, least cleverness. Defensible if you expect more party types later. |
 
-Also needed on `LedgerParty`: a `linkedCustomerId`, mirroring the existing
-`linkedWorkerId`. Or — better — rename the idea to a generic `linkedRefId`.
-That is a change to a file another feature owns, so it needs coordination.
+#### The compiler will catch half of this, and only half. Read this part.
+
+This is the most useful thing in this section for whoever writes the code.
+
+- `LedgerEntryType.forParty` is an **exhaustive switch over `LedgerPartyType`**
+  with no default branch. Adding `customer` to the enum therefore **fails to
+  compile** until someone decides which entry types a customer may have. That
+  is a good thing. The compiler forces the decision.
+- `directionFor` is an exhaustive switch over **`LedgerEntryType`**, not over
+  party. Its `payment` arm is:
+
+  ```dart
+  payment => party == LedgerPartyType.worker
+      ? LedgerDirection.credit
+      : LedgerDirection.debit,
+  ```
+
+  Adding `customer` **compiles cleanly** and silently resolves a customer
+  payment to `debit` — the wrong way round. A receipt from a customer would
+  *increase* what they owe you. `credit` (hard-coded `debit`) and `bill`
+  (hard-coded `credit`) are wrong for a customer in the same silent way.
+
+**So: one of the two switches stops you; the other does not.** Whoever adds
+`customer` must change `directionFor` by hand, and the change must be pinned by
+a test over every `(entryType, partyType)` pair, not left to review.
+
+#### Acceptance criteria for the customer extension
+
+Written so QA can turn each one into a test, whichever option above is chosen.
+
+1. Given a customer party with balance ₹0, when an invoice entry of ₹10,620 is
+   added, then the party balance is **+₹10,620**.
+2. Given that customer at +₹10,620, when a receipt of ₹5,000 is added, then the
+   balance is **+₹5,620**.
+3. Given that customer at +₹5,620, when a credit note of ₹1,180 is added, then
+   the balance is **+₹4,440**.
+4. Given a customer party with balance ₹0, when a receipt of ₹5,000 is added
+   with no invoice present, then the balance is **−₹5,000**, and the screen
+   reads "you owe Sharma Traders ₹5,000" (or equivalent wording), never "Sharma
+   Traders owes you −₹5,000".
+5. Given a supplier party with balance ₹0, when a bill of ₹10,620 is added,
+   then the balance is **−₹10,620** — i.e. the customer and supplier cases move
+   in opposite directions for the same rupee amount.
+6. For every pair in `LedgerPartyType` × `LedgerEntryType.forParty(party)`,
+   `directionFor` returns a direction, and the sign of `signedAmount` matches
+   the table in this section. No pair is left unasserted.
+7. `LedgerParty.balance` always equals the sum of `signedAmount` over that
+   party's entries, after any sequence of adds — including an add that crosses
+   zero.
+
+#### One thing still outstanding on `LedgerParty`
+
+`LedgerParty` has `linkedWorkerId` and nothing else:
+
+```dart
+/// Set when [partyType] is [LedgerPartyType.worker].
+final String? linkedWorkerId;
+```
+
+Customers will need either a `linkedCustomerId` beside it or — better — a
+generic `linkedRefId`. That is a change to a file feature 3 also owns, so it
+needs coordination, not a unilateral edit. It is small; it is just not free.
 
 ### 3.2 Should an invoice post to the ledger automatically?
 
@@ -708,77 +878,114 @@ Recommendation: **yes, and only on issue.**
 | Action | Ledger effect |
 | --- | --- |
 | Create draft | None |
-| **Issue** | Write one `invoice` entry, `refType: 'invoice'`, `refId: <invoiceId>` |
-| Record payment | Write one `receipt` entry, same `refType`/`refId` if allocated |
+| **Issue** | Write one invoice entry, `refType: 'invoice'`, `refId: <invoiceId>` |
+| Record payment | Write one receipt entry, same `refType`/`refId` if allocated |
 | Cancel | Write a reversing entry. **Do not delete the original.** |
-| Credit note | Write a `credit` entry linked to the original invoice |
+| Credit note | Write a credit entry linked to the original invoice |
 | Delete draft | None — there was nothing posted |
 
 `LedgerEntry` already has `refType` and `refId` for precisely this, described in
 the code as "links an entry back to what caused it". So the hook exists. No
 model change is needed for the linkage itself.
 
-Two consequences to accept:
+Three consequences to accept:
 
 1. **Writes must be atomic.** Issuing an invoice writes the invoice document,
    claims the number, and writes the ledger entry. If only part lands, the
    ledger stops matching the invoice list. Firestore transactions handle this,
    but offline transactions have limits — which is yet another reason the
    numbering strategy (2.2) matters.
-2. **`deleteEntry` must be blocked for invoice-backed entries.** See 2.6. The
-   cleanest rule: `LedgerRepository.deleteEntry` refuses any entry whose
-   `refType` is `'invoice'`. That is a change to a shared repository contract
-   and needs agreement with the feature-3 owner.
+2. **`deleteEntry` must be blocked for invoice-backed entries, in Dart AND in
+   the rules.** See 2.6. The cleanest rule:
+   `LedgerRepository.deleteEntry` refuses any entry whose `refType` is
+   `'invoice'`, and `firestore.rules` refuses the same delete server-side.
+   Dart alone is "only as strong as the app binary" — the rules file says this
+   about the balance invariant in its own words, and the same caveat applies
+   here.
+3. **The balance invariant is already known to be soft.** `firestore.rules`
+   documents it at the top: rules cannot aggregate a subcollection, so
+   `balance == sum(entries)` is held by a client transaction and repaired by
+   `FirebaseLedgerRepository.recomputeBalance`. Billing inherits that
+   limitation. It is acceptable for a single-owner app; it becomes more
+   interesting once a second user can write entries (Fork 6).
 
-### 3.3 The job-work case — a real integration, with a deadline
+### 3.3 The job-work case — the deadline has been met
 
 If billing means Reading E, then attendance days become invoice lines. That is
-a genuine integration, not a coincidence, and it is the one place where
-**billing needs something from attendance that attendance does not currently
-have.**
+a genuine integration, not a coincidence.
 
-Today `AttendanceEntry` holds:
+**The first draft of this document said attendance needed a field added
+urgently. That has been done.** `AttendanceEntry` now holds:
 
+```dart
+/// Which job or site this day's work was supplied to.
+///
+/// Reserved, and unused by attendance itself. Job-work billing needs to ask
+/// "how many worker-days did we supply to this client?", which the worker id
+/// alone cannot answer. Nullable and additive now so that question stays
+/// answerable later without migrating historical attendance.
+final String? jobId;
 ```
-workerId, date, cycleKey, status, otHours, note, markedBy, markedAt, ...
-```
 
-There is **no site, job, or customer field.** So the app can answer "how many
-days did Ramesh work in October?" but cannot answer "how many worker-days did
-we supply to Ansal Plaza in October?" — and the second question is the one a
-job-work invoice is built from.
+Verified against the code, so this document does not drift again:
 
-What Reading E would require:
+| Claim | Status |
+| --- | --- |
+| Field name is `jobId` (not `siteId`) | **Confirmed** |
+| Type is `String?` — nullable, no default value needed | **Confirmed** |
+| Present in the constructor, `copyWith`, `toMap` and `fromMap` | **Confirmed** |
+| Nothing else in the repo reads or writes it | **Confirmed** — the only occurrences of `jobId` anywhere in `lib/` or `test/` are inside `attendance_entry.dart` itself |
+| No payroll calculator depends on it | **Confirmed** — it is not part of the status/pay contract |
 
-| Need | Change | Owner |
-| --- | --- | --- |
-| Know which client's site a day was worked at | Add `jobId` (or `siteId`) to `AttendanceEntry` | **Attendance — being built now** |
-| Pick the site while marking attendance | A selector on the Today screen | Attendance |
-| A job/site, belonging to a customer | New `Job` model | Billing |
-| A billing rate per job and worker category — different from the worker's own wage | New rate model. **Note: your cost and your bill rate are different numbers.** A helper paid ₹600/day might be billed at ₹900/day. | Billing |
-| Build an invoice from a date range + site | Query attendance, group, produce lines | Billing |
+Three details that follow from the code and are worth knowing before anyone
+builds on it:
 
-Two things worth saying plainly:
+1. **`toMap` writes `'jobId': jobId` unconditionally.** So every attendance
+   document saved from today onward carries a `jobId` key, usually null. That
+   is harmless and is what makes the field free to start using later.
+2. **`copyWith` can set a `jobId` but cannot clear one.** The line is
+   `jobId: jobId ?? this.jobId`, the same shape as `note` and `editedBy`. If
+   "move this day to no job" ever becomes a real action, `copyWith` needs an
+   explicit clear flag — `Worker.copyWith` already has `clearExitDate` as the
+   precedent to copy.
+3. **There is no index on `jobId`.** `firestore.indexes.json` has composite
+   indexes for attendance on `dateKey`/`workerId`/`cycleKey`, and nothing on
+   `jobId`. A job-work invoice query ("all marks in cycle 2026-10 for job X")
+   needs a new composite index added and deployed.
+
+#### What Reading E still requires
+
+| Need | Change | Owner | Status |
+| --- | --- | --- | --- |
+| Know which client's site a day was worked at | `jobId` on `AttendanceEntry` | Attendance | **Done — reserved** |
+| Pick the site while marking attendance | A selector on the Today screen | Attendance | **Not built.** No UI writes `jobId`. |
+| A job/site, belonging to a customer | New `Job` model | Billing | Not built |
+| A billing rate per job and worker category — different from the worker's own wage | New rate model | Billing | Not built |
+| Build an invoice from a date range + site | Query attendance, group, produce lines | Billing | Not built, and needs a new index |
+
+Three things worth saying plainly:
 
 - **Your wage rate is not your billing rate.** `Wage` is what you pay. A job
-  rate is what you charge. They must be separate fields, or your margin
-  disappears into the data model.
-- **`AttendanceStatus` already carries the numbers billing would need.** The
-  `workedDays` value on each status (present = 1.0, half day = 0.5, double
-  shift = 2.0) is exactly the quantity to put on an invoice line. That is a
-  nice fit, and not an accident — the enum was designed so calculators never
-  hard-code status names. Billing can be a third consumer of the same contract.
-  But note a question: should a `holiday` or `paidLeave` day be billable to the
-  client? Probably not, and `workedDays` already returns 0.0 for those, so the
-  default behaviour is correct.
-
-**The deadline.** Adding `jobId` to `AttendanceEntry` while attendance is still
-being written is cheap. Adding it after months of attendance data exists means a
-migration, plus a pile of old records with a null job that can never be billed.
-
-So: **if there is any chance billing means job work, say so now.** Even a
-nullable `jobId` field reserved today, unused until Phase 2, is worth it. This
-is the single most time-sensitive item in this document.
+  rate is what you charge. A helper paid ₹600/day might be billed at ₹900/day.
+  They must be separate fields, or your margin disappears into the data model.
+  The permission half of this is **already settled**: `canViewWages` is false
+  for `Role.user`, so a normal user billing ₹900/day cannot see the ₹600/day
+  behind it. Only the modelling is still open.
+- **`AttendanceStatus` already carries the quantity billing needs.** The
+  `workedDays` value on each status — present 1.0, half day 0.5, double shift
+  2.0, absent 0.0 — is exactly the number to put on an invoice line. That is
+  not an accident: the enum was designed so calculators read values off it
+  instead of hard-coding status names, and billing can be a third consumer of
+  the same contract. Note that `holiday` and `weeklyOff` both return
+  `workedDays: 0.0`, so a holiday is **not** billable to the client by default.
+  Our guess is that this is what you want; if you bill clients for declared
+  holidays on a contract, say so, because that is a real rule change.
+- **Only days marked after the selector ships can be billed.** Every
+  attendance record written before the Today screen offers a job selector will
+  have `jobId == null` and cannot be attributed to a client. The field being
+  reserved protects you from a *migration*; it does not retroactively fill in
+  history. So if job work is likely, the selector is the next thing to pull
+  forward — not the field.
 
 ### 3.4 Where billing and the supplier ledger overlap
 
@@ -787,7 +994,7 @@ is the single most time-sensitive item in this document.
 | Party + entries engine | yes | yes | **Yes — same engine** |
 | Party list screen | yes | yes | Yes, with different labels |
 | Statement PDF ("you owe me ₹X") | yes | yes | **Yes — same renderer** |
-| Payment entry screen | receipts in | payments out | Yes, with direction flipped |
+| Payment entry screen | receipts in | payments out | Yes — and `directionFor` already handles the flip |
 | Document creation + numbering | **yes, you create it** | no, you only record theirs | **No** |
 | GST tax computation | output tax, you charge it | input tax, you claim it | Partly |
 | Item master | yes | maybe (what you buy) | Possibly |
@@ -798,17 +1005,111 @@ with its own customer table, you will end up with two balance engines that
 disagree — and the whole point of the existing `LedgerParty` design is to
 prevent that.
 
-Practical note: three agents are writing code in this repo right now. The
-ledger files (`lib/src/core/enums.dart`, `lib/src/models/ledger.dart`,
-`lib/src/repositories/repositories.dart`) are shared. Every change proposed in
-section 3 touches them. Those edits need sequencing, not three people editing
-at once.
+Practical note on sequencing: several agents are writing code in this repo at
+once, and roles are landing in parallel right now. The shared files are
+`lib/src/core/enums.dart`, `lib/src/models/ledger.dart`,
+`lib/src/repositories/repositories.dart`, `firestore.rules` and
+`firestore.indexes.json`. Every change proposed in section 3 touches at least
+one of them. Those edits need sequencing, not three people editing at once.
+
+### 3.5 Where billing touches the new roles work
+
+Roles have just landed. This section is written against the code as it stands,
+not against a plan.
+
+#### What is already decided, and therefore not Fork 6's business
+
+`lib/src/core/roles.dart` holds a `Role` enum with one getter per permission.
+Its own doc comment says the matrix "was settled with the owner. It is a
+product decision, not a default to be tuned in code." Four of those getters
+already constrain billing, whatever Fork 6 says:
+
+| Capability | `admin` | `user` | What it means for billing |
+| --- | --- | --- | --- |
+| `canCreateBills` | true | **false** | Present and reserved. Nothing reads it yet. The code comment says the intent is for normal users to raise bills, and that it is `false` only until real screens exist to review the permission against. |
+| `canViewWages` | true | **false** | **The cost-price question is already answered.** A normal user cannot see a worker's ₹600/day rate. So for job-work billing (Reading E) they would bill ₹900/day without seeing the cost. That is settled; Fork 6 does not need to reopen it. |
+| `canViewLedger` | true | **true** | A normal user can already see balances. So "Sharma Traders owes ₹22,000" is visible to them. |
+| `canRecordLedgerEntries` | true | **false** | **This one conflicts with billing. See below.** |
+
+Two more facts from the roles code that billing should build on rather than
+reinvent:
+
+- **`Session.actor` now falls back name → email → uid.** That is the right
+  string to stamp on an invoice's `createdBy`. Stamp the string, not a
+  reference to the user document, because —
+- **Membership is the permission, and removing a user deletes their
+  document.** `AppUser`'s doc comment is explicit about it. So an invoice must
+  never hold a live pointer to a user record that can vanish; it holds the
+  audit string, exactly the way `AttendanceEntry.markedBy` already does.
+
+#### The conflict we cannot resolve for you
+
+This is the most important thing in this section, and it is a genuine
+contradiction between two things both already in the code.
+
+Section 3.2 recommends that **issuing an invoice posts a ledger entry**, and
+that **recording a customer's payment posts a ledger entry**. That is how
+balances stay correct.
+
+But `canRecordLedgerEntries` is **`false`** for `Role.user`, with this
+reasoning in the code: *"Writing to the ledger is handing out or taking in
+cash."*
+
+So `canCreateBills: true` together with `canRecordLedgerEntries: false` is not
+a coherent pair. A normal user who may raise a bill would be:
+
+- allowed to create the invoice document, but
+- **not** allowed to write the ledger entry the invoice must post, which means
+  the customer's balance would not move, which means the invoice exists and the
+  money is not owed — the exact drift the `refType`/`refId` link exists to
+  prevent; and
+- **not** allowed to record the payment when the customer pays.
+
+There are three honest ways out, and they are a real decision, not a detail:
+
+| Way out | What it means |
+| --- | --- |
+| **Billing posts its own entries under `canCreateBills`** | Issuing a bill is treated as a billing action, not a ledger action. `canRecordLedgerEntries` keeps meaning "advances, fines, deductions, worker payouts" — cash out of a drawer. Needs the getter's doc comment narrowed to say so, or it reads as a loophole. |
+| **Split into `canCreateBills` and `canReceivePayments`** | A normal user raises bills; only an admin records money coming in. Honest, and matches the "handing out or taking in cash" reasoning exactly. Costs one more capability. |
+| **A normal user can only draft** | Admin issues, so admin posts. No conflict at all, because nothing a normal user does touches a balance. Cheapest to reason about, slowest for the normal user. |
+
+We are **not** picking one. The first is probably what was intended, but
+"probably intended" is how a permission nobody reviewed gets shipped. This is
+Fork 6.
+
+#### And a warning about the security rules
+
+`AppUser`'s doc comment says `bizId == uid` has ended, and in Dart it has:
+`AppUser.bizId` is a stored field. But **`firestore.rules` has not caught up
+yet.** As of this writing it still contains only:
+
+```
+function isOwner(bizId) {
+  return request.auth != null && request.auth.uid == bizId;
+}
+```
+
+with no match block for a `users` collection and no reference to a role
+anywhere. A second user has a different uid, so under the rules as deployed
+today a normal user cannot read or write anything in the business at all.
+
+The consequence for billing: **until the rules are restructured, every billing
+permission is client-side only.** A client-side-only permission is a UI
+courtesy, not a control — it stops an honest mistake, not a determined person
+with the password. That may be perfectly fine for a small business where the
+normal user is a trusted employee, but it should be a decision you make
+knowingly, not one you discover.
+
+Our recommendation: billing should not rely on `canCreateBills` for anything
+with legal weight — issuing, voiding, credit-noting — until the rules enforce
+it server-side. Until then, keep those three with the admin regardless of what
+Fork 6 says about drafting.
 
 ---
 
 ## 4. The decision forks
 
-Six questions. These are the ones whose answers change the **data model** —
+Seven questions. These are the ones whose answers change the **data model** —
 not matters of taste that can be changed later. Ordered by how much the answer
 changes the build.
 
@@ -820,7 +1121,7 @@ changes the build.
 | --- | --- |
 | **1a. Customers** — you sell, they owe you money | Full feature. New `customer` party type, `Customer`, `Invoice`, `InvoiceLine`, numbering, PDF. The largest of the four. |
 | **1b. Suppliers** — you record bills you receive | This **is** feature 3. Billing as a separate feature disappears, and we should discuss what feature 2 should be instead. |
-| **1c. Workers** — payslips and advance statements | Small. Mostly a PDF of data `PayrollResult` already computes. Could ship in days. |
+| **1c. Workers** — payslips and advance statements | Small. Mostly a PDF of data `PayrollResult` already computes, over a ledger whose signs are now trustworthy. Could ship in days. |
 | **1d. Both customers and suppliers** | 1a, built so suppliers reuse the same engine. Biggest total scope, but no duplicated balance logic. |
 
 ---
@@ -829,8 +1130,8 @@ changes the build.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **2a. Ledger line only** — "Sharma Traders, ₹10,620, 7 Oct" with a note, no printable bill | **Smallest possible.** Almost free — the existing ledger engine already does this. No numbering, no GST, no PDF. Could ship in a week. |
-| **2b. Full invoice document** — numbered, line items, printable, shareable | The real feature. Brings in numbering (2.2), GST (2.10), PDF (2.16), and draft/issue states (2.1). |
+| **2a. Ledger line only** — "Sharma Traders, ₹10,620, 7 Oct" with a note, no printable bill | **Smallest possible, and cheaper than it was.** The existing engine already does this, and now that the sign convention is settled the balance it shows is unambiguous. No numbering, no GST, no PDF. Could ship in about a week. |
+| **2b. Full invoice document** — numbered, line items, printable, shareable | The real feature. Brings in numbering (2.2), GST (2.10), PDF (2.16) and draft/issue states (2.1). |
 | **2c. Both** — quick ledger entries for cash sales, full invoices when needed | Flexible and realistic, but means two entry paths and two mental models for you to keep straight. |
 
 ---
@@ -841,7 +1142,7 @@ changes the build.
 | --- | --- |
 | **3a. Not registered** | **Tax engine disappears.** No GSTIN, no HSN, no CGST/SGST split, no place of supply. Cuts the invoice work by roughly a third. |
 | **3b. Registered, composition scheme** | Almost as small as 3a, plus the mandatory "not eligible to collect tax" line on every bill of supply. |
-| **3c. Registered, regular, one state and mostly one tax rate** | Moderate. Tax rate per line, CGST/SGST split, GSTIN fields in settings and on customers. |
+| **3c. Registered, regular, one state and mostly one tax rate** | Moderate. Tax rate per line, CGST/SGST split, GSTIN and state code added to `BusinessSettings` (neither exists today) and to each customer. |
 | **3d. Registered, regular, multiple rates and inter-state sales** | **Largest tax scope.** HSN/SAC per item, place of supply, automatic IGST vs CGST+SGST, GST summary reports. |
 
 ---
@@ -852,7 +1153,7 @@ changes the build.
 | --- | --- |
 | **4a. Typed free-hand each time** | Nothing to build beyond the invoice form. Fastest to ship, slowest to use daily. |
 | **4b. From a saved item/service list with rates** | Adds an `Item` model and a manage-items screen. Enables sales-by-item reports later. |
-| **4c. From attendance days (job work)** | **Requires adding a job/site field to `AttendanceEntry` now, while attendance is being built.** Also needs job-level billing rates, separate from worker wages. The only option with a deadline. |
+| **4c. From attendance days (job work)** | The `jobId` field is already reserved on `AttendanceEntry`, so the migration risk is gone. Still the most expensive option: needs a `Job` model, job-level billing rates separate from worker wages, a job selector on the Today screen, and a new Firestore index. **Only days marked after that selector ships can be billed.** |
 | **4d. A fixed amount repeating monthly (contracts, AMC, rent)** | Adds a recurring profile and a "generate this month's bills" button. Cannot be truly automatic without a server. |
 
 ---
@@ -861,20 +1162,51 @@ changes the build.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **5a. One device only** | Simple local counter. Free. But if you ever add a second device, duplicate numbers appear **silently** — we will not be able to warn you. |
+| **5a. One device only** | Simple local counter. Free. But if you ever add a second device, duplicate numbers appear **silently** — we will not be able to warn you. Note this gets riskier once a second person can log in (Fork 6). |
 | **5b. Several devices, and numbers must be gapless** | The number is claimed from the server when you issue. **Means you must be online to issue a bill** — bad at a shop counter. |
-| **5c. Several devices, and a per-device prefix is acceptable** | Works fully offline, never collides (`A-045`, `B-045`). Whether this satisfies the "consecutive series" rule is a question for your CA. |
-| **5d. No numbering needed at all** | Only possible together with 2a (ledger line only) or if you are not GST-registered. Removes the hardest technical problem in this document. |
+| **5c. Several devices, and a per-device prefix is acceptable** | Works fully offline, never collides (`A-045`, `B-045`). Whether this satisfies the "consecutive series" rule is a question for your CA, not for us. |
+| **5d. No numbering needed at all** | Only possible together with 2a (ledger line only), or if you are not GST-registered (3a). Removes the hardest technical problem in this document. |
 
 ---
 
-### Fork 6 — Does billing touch stock?
+### Fork 6 — What may a normal user do with a bill? *(new — roles have just landed)*
+
+Admin does everything; that part is settled. Two other things are already
+settled in `roles.dart` and are **not** being reopened here: a normal user
+**cannot see wage rates** (`canViewWages` is false), and a normal user
+**can see ledger balances** (`canViewLedger` is true).
+
+What is genuinely open is the one pair the code currently contradicts itself
+on: a normal user is meant to raise bills (`canCreateBills`), but may not write
+to the ledger (`canRecordLedgerEntries` is false) — and issuing a bill posts a
+ledger entry. See 3.5. Do not assume "same as admin"; that is the assumption
+this fork exists to stop.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **6a. No stock at all** | **Recommended for Phase 1.** Nothing extra. Invoices are documents, not inventory movements. |
-| **6b. Quantity tracking only** | Needs a stock number per item, decremented on issue — and **purchase entry to increment it**, which pulls in feature 3. Half-tracked stock is worse than none. |
-| **6c. Full inventory** — valuation, batches, negative-stock blocking | A product of its own, comparable in size to all three current features combined. Not a Phase 1 item under any answer above. |
+| **6a. Draft only.** A normal user builds the bill; only an admin issues it. | Adds a `createdBy` and an `issuedBy` actor string to each invoice, plus a review screen. **Resolves the ledger conflict completely** — nothing a normal user does touches a balance, so `canRecordLedgerEntries` can stay false and mean exactly what it says. Also the only option where a serial number is never claimed by a non-admin, so Fork 5a ("one device") stays safe with two people. |
+| **6b. Create and issue a bill, but not record payments, not void, not credit-note.** | Treats issuing as a billing action that posts its own ledger entry, and keeps money *coming in* with the admin. Needs `canRecordLedgerEntries`' meaning narrowed in code, or a new `canReceivePayments` capability. Our **guess** at what was intended — stated as a guess, because the code does not say it. |
+| **6c. Create, issue and take payments; still cannot void or credit-note.** | A normal user runs the whole sales cycle; only the legally-weighted reversals stay with the admin. Most useful at a counter. Requires accepting that a non-admin consumes legal serial numbers — so re-answer Fork 5 too. |
+| **6d. Full billing rights — same as admin, including void and credit note.** | No extra model. But the legally-weighted actions (2.5, 2.6) are then performed by someone whose permission is **client-side only** until `firestore.rules` is restructured for multiple users. We would advise against this one until the rules catch up. |
+
+Two technical notes attach whichever you pick:
+
+- `firestore.rules` still grants access only when `request.auth.uid == bizId`,
+  with no `users` match block and no role check. Dart has moved past that;
+  the rules have not. Until they do, none of 6a–6d is enforceable on the
+  server — see 3.5.
+- If you pick 6c or 6d, Fork 5 ("one device") needs re-answering, because two
+  people issuing bills usually means two phones.
+
+---
+
+### Fork 7 — Does billing touch stock?
+
+| Option | Consequence for scope |
+| --- | --- |
+| **7a. No stock at all** | **Recommended for Phase 1.** Nothing extra. Invoices are documents, not inventory movements. |
+| **7b. Quantity tracking only** | Needs a stock number per item, decremented on issue — and **purchase entry to increment it**, which pulls in feature 3. Half-tracked stock is worse than none, because the number is always wrong and you stop trusting it. |
+| **7c. Full inventory** — valuation, batches, negative-stock blocking | A product of its own, comparable in size to all three current features combined. Not a Phase 1 item under any answer above. |
 
 ---
 
@@ -883,36 +1215,63 @@ changes the build.
 **This is a recommendation, and it is conditional.** It assumes the answers we
 would guess: Fork 1a (customers), 2b (real invoice documents), 3c (registered,
 single state, mostly one rate), 4a+4b (free text plus a growing item list), 5a
-(one device), 6a (no stock). **If any of those guesses is wrong, this plan
-changes.** Most importantly: if you answer **4c**, attendance must change this
-week, and that reorders everything.
+(one device), 6b (normal user may create and issue but not void), 7a (no
+stock). **If any of those guesses is wrong, this plan changes.**
 
-### What Phase 1 would contain
+### Does the ledger fix change the recommendation?
+
+**It does not change which Phase 1 we recommend, but it does change the
+alternative, and you should know that before you answer Fork 2.**
+
+Before the fix, Fork 2a — "ledger line only, no invoice document" — was cheap
+but dishonest to recommend: a negative balance needed a human to interpret,
+because the code and the doc comment disagreed about what a supplier's sign
+meant. Now the convention is written once and holds everywhere, so 2a is a
+real option: "Sharma Traders owes you ₹22,000" is computed, not interpreted.
+
+That makes the gap between 2a and 2b wider in your favour. If what you actually
+need is *to know who owes you money*, and the printed bill is something you
+already do on a paper book, **2a is now a genuinely defensible Phase 1 that
+ships in about a week** — and 2b can follow once you have used 2a for a month
+and know what the bill needs to say. We still recommend 2b if you need to hand
+customers a document that stands up to a tax officer, because the legal items
+(numbering, no-deletion, Rule 46 fields) are the expensive ones to retrofit.
+
+One honest caveat on the cheap path: **going 2a first and 2b later does not let
+you re-issue history as proper invoices.** The ledger lines you create in month
+one will never become numbered tax invoices. So 2a-then-2b is fine if the paper
+book is doing the legal job in the meantime, and not fine if you need compliant
+documents from day one.
+
+### What Phase 1 (2b) would contain
 
 | # | Item | Why it is in Phase 1 |
 | --- | --- | --- |
-| 1 | `customer` added to `LedgerPartyType`, with `invoice` and `receipt` entry types | Everything else sits on this. Also forces the sign-convention question in 3.1 to be answered. |
-| 2 | Customer list: name, phone, address, GSTIN, state. Archive, never delete. | Follows the `Worker` precedent exactly. |
+| 1 | `customer` added to `LedgerPartyType`, with the new entry types from 3.1, and `directionFor` extended **by hand** | Everything else sits on this. `forParty` will fail to compile until it is done; `directionFor` will not, so it needs the test in 3.1. |
+| 2 | Customer list: name, phone, address, GSTIN, state, short `code`. Archive, never delete — in `firestore.rules` as well as Dart. | Follows the `Worker` precedent exactly, including its `allow delete: if false`. |
 | 3 | Opening balance as a dated **entry**, not a field | Without it, day-one balances are wrong and you stop trusting the app. |
 | 4 | Invoice: draft → issue, line items, line discount, one tax rate per line, round-off | The core. Draft/issue is what makes "no silent deletion" enforceable. |
 | 5 | Numbering: `FY/0001`, local counter, one device, resets 1 April | Legal requirement, and cheapest correct version. |
-| 6 | Issue posts one ledger entry with `refType: 'invoice'` | Keeps balances and invoices from drifting apart. |
+| 6 | Issue posts one ledger entry with `refType: 'invoice'` inside a transaction | Keeps balances and invoices from drifting apart. |
 | 7 | Payments: cash / UPI / bank / cheque, against the customer's balance (not per-invoice) | Matches how customers actually pay — round amounts, on account. |
-| 8 | Cancel an issued invoice (reversing entry, number stays void). **Deletion of an issued invoice is impossible.** | Legal. See 2.6. |
-| 9 | A4 PDF with all Rule 46 fields, plus WhatsApp share | The packages are already in `pubspec.yaml`. |
-| 10 | Two screens: "who owes me money" and one customer's statement | The two things you will actually open every day. |
+| 8 | Cancel an issued invoice (reversing entry, number stays void). **Deletion of an issued invoice refused in Dart and in `firestore.rules`.** | Legal. See 2.6 — the rules currently still allow the delete. |
+| 9 | New collections added to `firestore.rules`, new queries added to `firestore.indexes.json` | Not optional. The rules deny any collection not listed by name. |
+| 10 | A4 PDF with all Rule 46 fields, plus WhatsApp share | The packages are already in `pubspec.yaml`. |
+| 11 | Two screens: "who owes me money" and one customer's statement | The two things you will actually open every day. |
+| 12 | Whatever Fork 6 decides, enforced in the UI — and the `canCreateBills` / `canRecordLedgerEntries` conflict in 3.5 resolved in code before the first bill is issued | A bill that cannot post its ledger entry is worse than no bill. Also: documented as client-side-only until the rules support multiple users. |
 
 ### Explicitly **not** in Phase 1
 
 | Left out | Why |
 | --- | --- |
-| Credit notes as documents | The ledger `credit` type covers the arithmetic. The printable document can wait — unless returns are common in your business, in which case move it in. |
+| Credit notes as documents | The ledger credit entry covers the arithmetic (once made party-aware, see 2.5). The printable document can wait — unless returns are common in your business, in which case move it in. |
 | Per-invoice payment allocation | Ledger-only is enough to answer "what do they owe me". Allocation can be added later without changing stored data, if we use FIFO. |
 | Quotations | Cheap **after** invoices exist. Pointless before. |
 | Recurring billing | Needs invoices working first. |
-| Stock | See Fork 6. |
+| Stock | See Fork 7. |
 | Multiple tax rates, HSN codes, inter-state IGST | In only if you answer Fork 3d. |
-| Job-work billing from attendance | Phase 2 — **but the `jobId` field on `AttendanceEntry` must be reserved in Phase 1 if there is any chance of it.** |
+| Job-work billing from attendance | Phase 2. The `jobId` field is already reserved, so this is no longer urgent — **but the job selector on the Today screen is, if Fork 4c is likely**, because unmarked history can never be billed. |
+| Moving `LedgerEntry.amount` from `double` to integer paise | Right thing to do; it is a change to a shared model with existing data behind it, so it needs its own sequencing conversation. Flagged, not forgotten. |
 | Thermal printer | Different technology from PDF. In only if you have one. |
 | Multi-currency | Almost certainly never. |
 
@@ -948,18 +1307,35 @@ Please read this. The first group is not negotiable by us or by you.
 **Caveat, stated plainly:** these are the rules as we understand them, and the
 shape of them has been stable. But thresholds and deadlines in GST change by
 amendment regularly — the e-invoicing turnover threshold alone has been
-lowered several times. **Confirm the specifics with your CA before we build the
-invoice template.** We would rather ask twice than print a non-compliant bill a
-thousand times.
+lowered several times.
+
+**Four of these are questions for your accountant, not for us.** We can build
+either answer; we cannot tell you which is correct for your business:
+
+1. Does a **per-device prefix** (`A-045`, `B-045`, Fork 5c) satisfy the
+   "consecutive serial number" requirement?
+2. For an invoice **dated 31 March but issued 2 April**, which financial year's
+   number series applies?
+3. Is a **later cash discount** (not shown on the invoice face) deductible from
+   taxable value in your case? (2.7)
+4. Are you **over the e-invoicing turnover threshold**? If yes, invoicing needs
+   government IRP integration and is out of scope for this app as designed.
+
+Please confirm those with your CA before we build the invoice template. We
+would rather ask twice than print a non-compliant bill a thousand times.
 
 ### Strongly recommended, but not law
 
 - Draft vs issued as a hard state change (it is what makes the legal rules enforceable)
-- Storing money as integer paise rather than floating point
+- Storing money as integer paise rather than floating point (the ledger still uses `double`)
 - Rounding once, at the total, and showing the round-off line
 - Opening balances as entries rather than a field
 - Archiving customers instead of deleting them
-- An edit log, following the `editedBy` / `editCount` pattern already in `AttendanceEntry`
+- An edit log, following the `editedBy` / `editCount` pattern in
+  `AttendanceEntry` plus an append-only log collection like `attendance_log`
+- A test pinning every `(entryType, partyType)` direction pair, because the
+  compiler will not catch a wrong one (3.1)
+- Enforcing billing permissions in the security rules, not only in the UI (3.5)
 
 ### Genuine nice-to-haves
 
@@ -983,24 +1359,45 @@ Flagged so you can knock any of them down.
 | 1 | "Billing" means invoicing **customers** (Reading A) | **Guess.** The truncated text gives no evidence. |
 | 2 | India, rupees, GST may apply | High — from your earlier description |
 | 3 | You are GST-registered | **Low confidence.** Many small businesses are below the threshold. |
-| 4 | One device issues bills | **Assumed by default.** Please confirm, it is load-bearing. |
+| 4 | One device issues bills | **Assumed by default, and now weaker.** Roles have landed; two users usually means two devices. Load-bearing — please confirm. |
 | 5 | No stock tracking needed in Phase 1 | Medium |
 | 6 | No multi-currency, ever | High |
 | 7 | Line-level discounts are enough | Medium |
 | 8 | Payments recorded against the customer, not per invoice | Medium — based on how customers usually pay |
 | 9 | A4 PDF, not a thermal printer | Medium |
-| 10 | The ledger convention is "positive balance = party owes the business" | **From reading the code arithmetic.** The doc comment on `LedgerParty.balance` reads the other way for suppliers. Needs settling with the feature-3 owner. |
+| 10 | A positive balance means the party owes the business | **No longer an assumption. Settled in code** — `LedgerDirection`, `LedgerParty.balance` and `LedgerEntryType.directionFor` all state it, and `directionFor` implements it. |
 | 11 | Billing reuses the existing ledger rather than a new balance engine | High — the engine was clearly designed for this |
-| 12 | Job-work billing is not what you meant | **Guess, and the risky one.** If wrong, attendance must change now. |
+| 12 | Job-work billing is not what you meant | **Still a guess.** The cost of being wrong has dropped a lot (`jobId` is reserved), but the job selector and job rates are still unbuilt. |
+| 13 | A normal user who can create bills should **not** be able to void an issued invoice | **Guess, and a new one.** This is Fork 6. We have not assumed it in any plan above. (Cost prices are not a guess — `canViewWages` already answers that.) |
+| 14 | Holidays and weekly offs are **not** billable to a job-work client | **Guess,** but it matches what `AttendanceStatus.workedDays` already returns (0.0). Say so if your contracts bill them. |
+| 15 | `canCreateBills` was meant to let a normal user post the bill's own ledger entry, despite `canRecordLedgerEntries` being false | **Guess, and the one we are least willing to act on.** It is the likeliest reading of the code comments, and it is still only a reading. See 3.5. |
 
 ---
 
 ## 8. What we need from you
 
-Answer **Fork 1 through Fork 6** in section 4. Six answers.
+Answer **Fork 1 through Fork 7** in section 4. Seven answers.
 
 If you only have time for two, answer **Fork 1** and **Fork 2** — those two
 alone decide whether this feature is a week of work or two months.
 
-And if job work (Fork 4c) is even a possibility, say so first, before anything
-else. It is the only answer with a deadline attached.
+Two notes on ordering, now that the ledger fix and the `jobId` reservation have
+landed:
+
+- **Fork 2 is the one that changed.** Option 2a (ledger line only) is cheaper
+  and more honest than it was a revision ago, because a balance now means one
+  unambiguous thing. If "know who owes me money" is the real need, say so and
+  we can ship in about a week.
+- **Fork 4c no longer has a deadline, but it still has a cost.** The attendance
+  field is reserved. What is still missing is the job selector — and days marked
+  before it ships can never be billed to a client. So if job work is even
+  possible, it is worth saying now, before another month of attendance is
+  recorded without a job against it.
+
+And please answer **Fork 6** alongside Fork 5. Roles have just landed, and
+"what may a normal user do with a bill" is the one new decision this revision
+adds. We have deliberately not answered it for you — and there is a real
+contradiction in the code waiting on your answer: a normal user is meant to
+raise bills but is not allowed to write to the ledger, which is what raising a
+bill does. Section 3.5 sets it out. It needs a decision before the first bill
+is issued, not after.
