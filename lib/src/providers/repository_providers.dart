@@ -1,10 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../data/fakes/fake_payroll_source.dart';
 import '../data/fakes/fake_repositories.dart';
 import '../data/fakes/fake_store.dart';
 import '../repositories/repositories.dart';
 import 'payroll_source.dart';
+import 'real_payroll_source.dart';
 
 /// Every dependency the UI has on the outside world, in one file.
 ///
@@ -57,9 +57,19 @@ final payrollRepositoryProvider = Provider<PayrollRepository>(
   (ref) => FakePayrollRepository(ref.watch(fakeStoreProvider)),
 );
 
-/// Swap this one line for the real calculator.
+/// The real payroll engine, fed from whichever repositories are in scope.
+///
+/// It is deliberately built from the repository providers rather than the
+/// fake store, so pointing the app at Firestore moves payroll across with it
+/// and no override of this provider is needed.
 final payrollSourceProvider = Provider<PayrollSource>(
-  (ref) => FakePayrollSource(ref.watch(fakeStoreProvider)),
+  (ref) => RealPayrollSource(
+    workerRepo: ref.watch(workerRepositoryProvider),
+    attendanceRepo: ref.watch(attendanceRepositoryProvider),
+    holidayRepo: ref.watch(holidayRepositoryProvider),
+    ledgerRepo: ref.watch(ledgerRepositoryProvider),
+    settingsRepo: ref.watch(settingsRepositoryProvider),
+  ),
 );
 
 final sessionProvider = StreamProvider<Session?>(

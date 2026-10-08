@@ -49,7 +49,7 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
   void initState() {
     super.initState();
     _type = LedgerEntryType.forParty(widget.partyType).first;
-    _direction = _type.defaultDirection;
+    _direction = _type.directionFor(widget.partyType);
   }
 
   @override
@@ -65,6 +65,7 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
     try {
       await ref.read(ledgerControllerProvider).addEntry(
             partyId: widget.partyId,
+            partyType: widget.partyType,
             type: _type,
             amount: double.parse(_amount.text.trim()),
             date: _date,
@@ -110,7 +111,7 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
                       selected: _type == t,
                       onSelected: (_) => setState(() {
                         _type = t;
-                        _direction = t.defaultDirection;
+                        _direction = t.directionFor(widget.partyType);
                       }),
                     ),
                 ],

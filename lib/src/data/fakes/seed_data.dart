@@ -224,6 +224,7 @@ SeedBundle buildSeed({DateTime? today}) {
     double amount,
     DateTime date, {
     String? note,
+    LedgerPartyType partyType = LedgerPartyType.worker,
   }) {
     ledgerEntries.putIfAbsent(partyId, () => <LedgerEntry>[]).add(
           LedgerEntry(
@@ -231,7 +232,7 @@ SeedBundle buildSeed({DateTime? today}) {
             partyId: partyId,
             type: type,
             amount: amount,
-            direction: type.defaultDirection,
+            direction: type.directionFor(partyType),
             date: dateOnly(date),
             note: note,
             createdAt: dateOnly(date),
@@ -283,8 +284,10 @@ SeedBundle buildSeed({DateTime? today}) {
   for (final (i, name) in ['Sharma Hardware', 'Nagpal Cement Depot'].indexed) {
     final partyId = 'sp_${i + 1}';
     addEntry(partyId, LedgerEntryType.bill, 18500, daysAgo(21),
+        partyType: LedgerPartyType.supplier,
         note: 'Invoice 4417');
     addEntry(partyId, LedgerEntryType.payment, 10000, daysAgo(9),
+        partyType: LedgerPartyType.supplier,
         note: 'NEFT');
     final list = ledgerEntries[partyId]!;
     parties.add(

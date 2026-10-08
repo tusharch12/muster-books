@@ -95,8 +95,12 @@ class LedgerController {
 
   final Ref _ref;
 
+  /// [partyType] is required because direction is not a property of the
+  /// entry type alone - paying a worker and paying a supplier move the
+  /// balance opposite ways. See [LedgerEntryType.directionFor].
   Future<void> addEntry({
     required String partyId,
+    required LedgerPartyType partyType,
     required LedgerEntryType type,
     required double amount,
     required DateTime date,
@@ -109,7 +113,7 @@ class LedgerController {
               partyId: partyId,
               type: type,
               amount: amount,
-              direction: direction ?? type.defaultDirection,
+              direction: direction ?? type.directionFor(partyType),
               date: dateOnly(date),
               note: note?.trim().isEmpty == true ? null : note?.trim(),
             ),

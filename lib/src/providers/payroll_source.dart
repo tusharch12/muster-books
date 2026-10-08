@@ -5,15 +5,12 @@ import '../models/worker.dart';
 /// The single seam between the UI and payroll arithmetic.
 ///
 /// Screens only ever render a [PayrollResult]; they never calculate one. That
-/// keeps the real calculator (`lib/src/payroll/`) out of the widget tree, and
-/// means wiring it up later is one provider override:
+/// keeps the calculator out of the widget tree entirely.
 ///
-/// ```dart
-/// ProviderScope(
-///   overrides: [payrollSourceProvider.overrideWithValue(RealPayrollSource(...))],
-///   child: AttendanceApp(),
-/// )
-/// ```
+/// `payrollSourceProvider` is wired to [RealPayrollSource], which drives the
+/// tested `PayrollCalculator` from whichever repositories are in scope. The
+/// seam remains useful for tests, which can override it with a stub rather
+/// than assembling wage history and marks to reach one figure.
 abstract interface class PayrollSource {
   /// The worker's outcome for [cycle]. Implementations must return a result
   /// whose `counts` only include days that were actually marked, so

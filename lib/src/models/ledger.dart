@@ -4,10 +4,11 @@ import 'converters.dart';
 /// An account the business runs with one party.
 ///
 /// Worker advances and supplier accounts are the same problem, so they share
-/// this one type, discriminated by [partyType]. A positive [balance] means
-/// the worker owes the business (advances taken) or the business owes the
-/// supplier (unpaid bills) - same arithmetic, and only the on-screen wording
-/// differs.
+/// this one type, discriminated by [partyType]. One convention holds for
+/// both: a positive [balance] means **the party owes the business**, and a
+/// negative balance means the business owes the party. A worker who has taken
+/// an advance is positive; a supplier with an unpaid bill is negative. Only
+/// the on-screen wording differs between them.
 class LedgerParty {
   const LedgerParty({
     required this.id,

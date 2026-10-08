@@ -16,11 +16,7 @@ import 'status_picker_sheet.dart';
 /// Watches only its own cell of the grid ([entryForProvider]), so marking one
 /// worker rebuilds one row rather than the whole list.
 class WorkerMarkTile extends ConsumerWidget {
-  const WorkerMarkTile({
-    required this.worker,
-    required this.date,
-    super.key,
-  });
+  const WorkerMarkTile({required this.worker, required this.date, super.key});
 
   final Worker worker;
   final DateTime date;
@@ -29,8 +25,9 @@ class WorkerMarkTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final entry =
-        ref.watch(entryForProvider((workerId: worker.id, date: date)));
+    final entry = ref.watch(
+      entryForProvider((workerId: worker.id, date: date)),
+    );
     final dayStatus = ref.watch(dayStatusProvider(date));
     final wage = ref.watch(currentWageProvider(worker.id));
     final symbol = ref.watch(currencySymbolProvider);
@@ -77,8 +74,9 @@ class WorkerMarkTile extends ConsumerWidget {
                             worker.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: text.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                            style: text.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                         if (worker.code case final String code) ...[
@@ -96,27 +94,28 @@ class WorkerMarkTile extends ConsumerWidget {
                       ],
                     ),
                     const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            wageHint(worker, wage, symbol),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: text.bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                        if ((entry?.otHours ?? 0) > 0) ...[
-                          const SizedBox(width: 6),
-                          MetaChip(
-                            label: 'OT ${Fmt.days(entry!.otHours)}h',
-                            icon: Icons.schedule,
-                            color: scheme.primary,
-                          ),
-                        ],
-                      ],
+                    Text(
+                      wageHint(worker, wage, symbol),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
+                    // Overtime is common in this business, so it lives on the
+                    // row rather than two taps deep in the status sheet. It
+                    // only appears once the day has a status: overtime cannot
+                    // exist without one, and showing 25 dead steppers on an
+                    // unmarked morning is noise.
+                    if (entry != null) ...[
+                      const SizedBox(height: 4),
+                      _OvertimeStepper(
+                        worker: worker,
+                        date: date,
+                        otHours: entry.otHours,
+                        enabled: canEdit,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -179,11 +178,9 @@ class _QuickMarkButton extends ConsumerWidget {
             : () async {
                 final messenger = ScaffoldMessenger.of(context);
                 try {
-                  await ref.read(attendanceControllerProvider).setStatus(
-                        workerId: worker.id,
-                        date: date,
-                        status: bulk,
-                      );
+                  await ref
+                      .read(attendanceControllerProvider)
+                      .setStatus(workerId: worker.id, date: date, status: bulk);
                 } on StateError catch (e) {
                   messenger
                     ..clearSnackBars()
@@ -202,6 +199,131 @@ class _QuickMarkButton extends ConsumerWidget {
           minimumSize: const Size(46, 46),
         ),
         icon: Icon(already ? Icons.check_circle : Icons.check),
+      ),
+    );
+  }
+}
+
+/// Inline overtime control: one tap per hour.
+///
+/// Steps in whole hours because that is how overtime is actually reported,
+/// and reaching 3h should not cost six taps. Half hours remain available in
+/// the status sheet, which is the precision path.
+class _OvertimeStepper extends ConsumerWidget {
+  const _OvertimeStepper({
+    required this.worker,
+    required this.date,
+    required this.otHours,
+    required this.enabled,
+  });
+
+  final Worker worker;
+  final DateTime date;
+  final double otHours;
+  final bool enabled;
+
+  /// A guard against a stuck finger, not a policy. Nobody works 13 hours of
+  /// overtime in a day, and a runaway figure here becomes real money.
+  static const double _maxHours = 12;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final has = otHours > 0;
+
+    Future<void> set(double hours) async {
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        await ref
+            .read(attendanceControllerProvider)
+            .setOvertime(
+              workerId: worker.id,
+              date: date,
+              otHours: hours.clamp(0, _maxHours),
+            );
+      } on StateError catch (e) {
+        messenger
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+
+    // The stepper sits inside the row's InkWell, so it must swallow every tap
+    // that lands on it - including taps on a greyed-out button. Without this,
+    // pressing minus at zero falls through to the row and opens the status
+    // sheet, which is not remotely what the owner asked for.
+    return GestureDetector(
+      onTap: () {},
+      behavior: HitTestBehavior.opaque,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _StepButton(
+            icon: Icons.remove,
+            // Nothing to remove at zero, so the control reads as "at the floor"
+            // rather than offering a tap that would do nothing.
+            onTap: enabled && has ? () => set(otHours - 1) : null,
+            tooltip: 'One hour less overtime',
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            child: Text(
+              has ? 'OT ${Fmt.days(otHours)}h' : 'OT',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: has ? scheme.primary : scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          _StepButton(
+            icon: Icons.add,
+            onTap: enabled && otHours < _maxHours
+                ? () => set(otHours + 1)
+                : null,
+            tooltip: 'One hour more overtime',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepButton extends StatelessWidget {
+  const _StepButton({
+    required this.icon,
+    required this.onTap,
+    required this.tooltip,
+  });
+
+  final IconData icon;
+  final VoidCallback? onTap;
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: onTap == null ? scheme.outlineVariant : scheme.outline,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 17,
+            color: onTap == null ? scheme.outlineVariant : scheme.onSurface,
+          ),
+        ),
       ),
     );
   }

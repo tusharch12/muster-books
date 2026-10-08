@@ -74,10 +74,11 @@ enum AttendanceStatus {
 
 /// Direction an entry moves a ledger balance.
 ///
-/// A positive balance means different things either side of [LedgerPartyType]:
-/// for a worker it is money they owe the business (advances taken); for a
-/// supplier it is money the business owes them. Same mechanism, opposite
-/// real-world meaning - which is a labelling concern, not a data one.
+/// One convention holds across every account: a **positive balance means the
+/// party owes the business**, and a negative balance means the business owes
+/// the party. A worker who has taken an advance is positive; a supplier with
+/// an unpaid bill is negative. Only the sentence shown on screen changes
+/// between them, never the arithmetic.
 enum LedgerDirection {
   debit('debit'),
   credit('credit');
@@ -104,23 +105,47 @@ enum LedgerPartyType {
       LedgerPartyType.values.firstWhere((p) => p.code == code);
 }
 
-/// Kinds of ledger entry, and which way each moves the balance by default.
+/// Kinds of ledger entry.
+///
+/// Direction is deliberately **not** a property of the type, because two of
+/// these move the balance opposite ways depending on who the account belongs
+/// to. Paying a worker settles what they owe us; paying a supplier settles
+/// what we owe them. A single `defaultDirection` field would have to be wrong
+/// for one of those cases, and anything trusting it would quietly show the
+/// wrong sign. Use [directionFor].
 enum LedgerEntryType {
-  advance('advance', 'Advance given', LedgerDirection.debit),
-  fine('fine', 'Fine', LedgerDirection.debit),
-  deduction('deduction', 'Deduction', LedgerDirection.debit),
-  payment('payment', 'Payment', LedgerDirection.debit),
-  bill('bill', 'Bill received', LedgerDirection.credit),
-  credit('credit', 'Credit note', LedgerDirection.credit);
+  advance('advance', 'Advance given'),
+  fine('fine', 'Fine'),
+  deduction('deduction', 'Deduction'),
+  payment('payment', 'Payment'),
+  bill('bill', 'Bill received'),
+  credit('credit', 'Credit note');
 
-  const LedgerEntryType(this.code, this.label, this.defaultDirection);
+  const LedgerEntryType(this.code, this.label);
 
   final String code;
   final String label;
-  final LedgerDirection defaultDirection;
 
   static LedgerEntryType fromCode(String code) =>
       LedgerEntryType.values.firstWhere((t) => t.code == code);
+
+  /// Which way this entry moves the balance for [party], under the single
+  /// convention that a positive balance means the party owes the business.
+  ///
+  ///  * An advance, fine or deduction always increases what a party owes us.
+  ///  * A bill received means we owe them, so it goes the other way.
+  ///  * **Payment depends on the party.** Handing cash to a worker reduces
+  ///    what they owe us; handing cash to a supplier reduces what we owe
+  ///    them, which moves the balance the opposite way.
+  ///  * A credit note reduces what we owe, so it moves toward positive.
+  LedgerDirection directionFor(LedgerPartyType party) => switch (this) {
+        advance || fine || deduction => LedgerDirection.debit,
+        bill => LedgerDirection.credit,
+        credit => LedgerDirection.debit,
+        payment => party == LedgerPartyType.worker
+            ? LedgerDirection.credit
+            : LedgerDirection.debit,
+      };
 
   static List<LedgerEntryType> forParty(LedgerPartyType party) =>
       switch (party) {
