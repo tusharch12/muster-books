@@ -5,9 +5,28 @@
 // the class of bug that only shows up on a 390 x 844 handset.
 
 import 'package:flutter/material.dart';
+import 'package:flutter_app/src/core/roles.dart';
+import 'package:flutter_app/src/providers/repository_providers.dart';
+import 'package:flutter_app/src/repositories/repositories.dart';
 import 'package:flutter_app/src/ui/app.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+// The root widget is `AuthGate`, which shows the login screen for a null
+// session - every walk in this file overrides `sessionProvider` to an
+// already signed-in admin so it reaches the five-tab shell these walks were
+// written to exercise.
+const _adminSession = Session(
+  uid: 'owner-uid',
+  bizId: 'biz-demo',
+  role: Role.admin,
+  displayName: 'Owner',
+  email: 'owner@musterbooks.test',
+);
+
+List<Override> get _signedInAsAdmin => [
+      sessionProvider.overrideWith((ref) => Stream.value(_adminSession)),
+    ];
 
 Future<void> _settle(WidgetTester tester) async {
   // Several providers chain a future onto a stream, so give the microtask
@@ -25,7 +44,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AttendanceApp()));
+    await tester.pumpWidget(
+      ProviderScope(overrides: _signedInAsAdmin, child: const AttendanceApp()),
+    );
     await _settle(tester);
 
     // Today
@@ -104,7 +125,9 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const ProviderScope(child: AttendanceApp()));
+    await tester.pumpWidget(
+      ProviderScope(overrides: _signedInAsAdmin, child: const AttendanceApp()),
+    );
     await _settle(tester);
 
     expect(

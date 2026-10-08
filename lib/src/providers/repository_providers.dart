@@ -1,7 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/roles.dart';
+import '../data/fakes/fake_auth_directory.dart';
 import '../data/fakes/fake_repositories.dart';
 import '../data/fakes/fake_store.dart';
+import '../data/fakes/seed_data.dart';
 import '../repositories/repositories.dart';
 import 'payroll_source.dart';
 import 'real_payroll_source.dart';
@@ -29,8 +32,32 @@ final fakeStoreProvider = Provider<FakeStore>((ref) {
   return store;
 });
 
+/// The in-memory auth+membership directory behind both [sessionRepositoryProvider]
+/// and [userRepositoryProvider]. One instance for the app's lifetime, seeded
+/// with the demo admin and normal user from `seed_data.dart`, so there is
+/// something real to sign in as with no setup.
+///
+/// Starts with nobody signed in - unlike the rest of the fakes, auth is
+/// meant to be exercised through the login screen, not pre-granted.
+final fakeAuthDirectoryProvider = Provider<FakeAuthDirectory>((ref) {
+  final directory = FakeAuthDirectory();
+  directory.seed(buildSeedAccounts());
+  return directory;
+});
+
 final sessionRepositoryProvider = Provider<SessionRepository>(
-  (ref) => FakeSessionRepository(),
+  (ref) => FakeSessionRepository(ref.watch(fakeAuthDirectoryProvider)),
+);
+
+/// Scoped to the signed-in business, the same way the Firestore
+/// implementation binds to one `bizId`. Falls back to the demo business id
+/// before anyone has signed in - there is nothing to manage yet in that case,
+/// so the fallback is never actually read from.
+final userRepositoryProvider = Provider<UserRepository>(
+  (ref) => FakeUserRepository(
+    ref.watch(fakeAuthDirectoryProvider),
+    bizId: ref.watch(sessionProvider).valueOrNull?.bizId ?? demoBizId,
+  ),
 );
 
 final workerRepositoryProvider = Provider<WorkerRepository>(
@@ -81,4 +108,24 @@ final sessionProvider = StreamProvider<Session?>(
 final actorProvider = Provider<String>((ref) {
   final session = ref.watch(sessionProvider).valueOrNull;
   return session?.actor ?? 'Owner';
+});
+
+/// What the signed-in person may do, watched cheaply by every gated widget.
+///
+/// Every screen asks `ref.watch(roleProvider).canSomething` rather than
+/// re-deriving the role from [sessionProvider] itself, for the same reason
+/// `Role`'s capability getters exist: the question a widget wants answered is
+/// "may I do this", not "what is my role" or "am I signed in".
+///
+/// Falls back to [Role.admin] when there is no session, mirroring
+/// [actorProvider]'s fallback immediately above: a screen pumped directly in
+/// a test, with no login flow in front of it, should behave exactly as it did
+/// before roles existed. In the running app this fallback is never actually
+/// reached as "logged in with full power" - [AuthGate] shows the login screen
+/// for a null session before any gated screen is ever built, so a null
+/// session and an admin session are only interchangeable from in here down,
+/// never from the root of the widget tree.
+final roleProvider = Provider<Role>((ref) {
+  final session = ref.watch(sessionProvider).valueOrNull;
+  return session?.role ?? Role.admin;
 });

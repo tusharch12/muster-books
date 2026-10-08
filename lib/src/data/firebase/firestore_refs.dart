@@ -2,12 +2,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Every Firestore path the app uses, in one place.
 ///
-/// The whole schema is nested under a single `/businesses/{bizId}` document.
-/// That is what makes the security rules a one-liner ("you may touch your own
-/// business and nothing else") and what keeps a future multi-business account
-/// from needing a migration.
+/// The whole schema is nested under a single `/businesses/{bizId}` document,
+/// with one deliberate exception: see [users] below.
 ///
 /// ```
+/// /users/{uid}                                            AppUser - bizId, email, name, role
 /// /businesses/{bizId}                                     name, ownerUid, createdAt
 /// /businesses/{bizId}/settings/config                     BusinessSettings
 /// /businesses/{bizId}/workers/{workerId}                  Worker
@@ -25,6 +24,7 @@ class FirestoreRefs {
       : db = firestore ?? FirebaseFirestore.instance;
 
   /// Collection names, so a typo cannot drift between repository and rules.
+  static const String usersCollection = 'users';
   static const String businessesCollection = 'businesses';
   static const String settingsCollection = 'settings';
   static const String settingsDocId = 'config';
@@ -40,6 +40,22 @@ class FirestoreRefs {
 
   final String bizId;
   final FirebaseFirestore db;
+
+  /// `/users/{uid}` - deliberately **not** nested under `/businesses/{bizId}`.
+  ///
+  /// Every other collection is reached by a document a client already knows
+  /// how to address, because `bizId` is already in hand by the time anything
+  /// else is read. A user document is the opposite: at sign-in all that
+  /// exists is a bare uid, and this collection is how it is turned into a
+  /// `bizId` and a role (see `AppUser`'s class comment and
+  /// `FirebaseSessionRepository`). Nesting it under a business that is not
+  /// yet known would be circular, so it lives at the top level instead and is
+  /// addressed with a static method rather than an instance getter - callers
+  /// before sign-in have an [FirebaseFirestore], not yet a [FirestoreRefs].
+  static CollectionReference<Map<String, dynamic>> users(
+    FirebaseFirestore db,
+  ) =>
+      db.collection(usersCollection);
 
   DocumentReference<Map<String, dynamic>> get business =>
       db.collection(businessesCollection).doc(bizId);

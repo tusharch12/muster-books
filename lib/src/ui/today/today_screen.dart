@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/attendance_cycle.dart';
 import '../../models/worker.dart';
 import '../../providers/attendance_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../../providers/worker_providers.dart';
 import '../common/formatters.dart';
@@ -25,6 +26,7 @@ class TodayScreen extends ConsumerWidget {
     final dayAsync = ref.watch(dayEntriesProvider(date));
     final dayStatus = ref.watch(dayStatusProvider(date));
     final holiday = ref.watch(holidayOnProvider(date));
+    final role = ref.watch(roleProvider);
     final isToday = date == dateOnly(DateTime.now());
 
     return Scaffold(
@@ -37,11 +39,23 @@ class TodayScreen extends ConsumerWidget {
               icon: const Icon(Icons.today_outlined),
               label: const Text('Today'),
             ),
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: () => ref.read(sessionRepositoryProvider).signOut(),
+          ),
         ],
       ),
       body: Column(
         children: [
           _DateStrip(date: date, holidayName: holiday?.name),
+          if (!role.canMarkAttendance)
+            const NoticeBanner(
+              tone: NoticeTone.info,
+              icon: Icons.visibility_outlined,
+              message: 'You can view attendance but cannot mark it. Ask an '
+                  'admin to make changes.',
+            ),
           if (dayStatus.message case final String message)
             NoticeBanner(
               message: message,
@@ -255,6 +269,7 @@ class _MarkAllPanel extends ConsumerWidget {
     final progress = ref.watch(markProgressProvider(date));
     final dayStatus = ref.watch(dayStatusProvider(date));
     final bulk = ref.watch(bulkStatusProvider(date));
+    final canMark = ref.watch(roleProvider).canMarkAttendance;
     final messenger = ScaffoldMessenger.of(context);
     final controller = ref.read(attendanceControllerProvider);
 
@@ -357,18 +372,22 @@ class _MarkAllPanel extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed:
-                dayStatus.canEdit && !progress.isComplete ? fill : null,
-            icon: const Icon(Icons.done_all_rounded),
-            label: Text(
-              switch (bulk) {
-                _ when progress.isComplete => 'Everyone is marked',
-                _ => 'Mark all ${bulk.label.toLowerCase()}',
-              },
+          // Removed outright, not disabled, for a role that cannot mark
+          // attendance at all - there is no "becomes enabled later" state
+          // for this button to be waiting in.
+          if (canMark)
+            FilledButton.icon(
+              onPressed:
+                  dayStatus.canEdit && !progress.isComplete ? fill : null,
+              icon: const Icon(Icons.done_all_rounded),
+              label: Text(
+                switch (bulk) {
+                  _ when progress.isComplete => 'Everyone is marked',
+                  _ => 'Mark all ${bulk.label.toLowerCase()}',
+                },
+              ),
             ),
-          ),
-          if (!progress.isComplete && dayStatus.canEdit)
+          if (canMark && !progress.isComplete && dayStatus.canEdit)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(

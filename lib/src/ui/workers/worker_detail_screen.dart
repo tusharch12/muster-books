@@ -8,6 +8,7 @@ import '../../models/wage.dart';
 import '../../models/worker.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/payroll_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../../providers/worker_providers.dart';
 import '../common/formatters.dart';
@@ -45,54 +46,63 @@ class WorkerDetailScreen extends ConsumerWidget {
         ref.watch(payrollProvider((workerId: workerId, cycleKey: cycleKey)));
     final wages = ref.watch(wagesProvider(workerId));
     final currentWage = ref.watch(currentWageProvider(workerId));
+    final role = ref.watch(roleProvider);
+    final canManage = role.canManageWorkers;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(worker.name),
         actions: [
-          IconButton(
-            tooltip: 'Edit details',
-            icon: const Icon(Icons.edit_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => WorkerFormScreen(worker: worker),
+          if (canManage) ...[
+            IconButton(
+              tooltip: 'Edit details',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => WorkerFormScreen(worker: worker),
+                ),
               ),
             ),
-          ),
-          PopupMenuButton<String>(
-            onSelected: (value) => switch (value) {
-              'wage' => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => WageChangeScreen(
-                      worker: worker,
-                      currentWage: currentWage,
+            PopupMenuButton<String>(
+              onSelected: (value) => switch (value) {
+                'wage' => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => WageChangeScreen(
+                        worker: worker,
+                        currentWage: currentWage,
+                      ),
                     ),
                   ),
-                ),
-              'exit' => _confirmExit(context, ref, worker),
-              'reinstate' => ref.read(workerControllerProvider).reinstate(worker),
-              _ => null,
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(value: 'wage', child: Text('Change wage')),
-              if (worker.archived)
-                const PopupMenuItem(
-                  value: 'reinstate',
-                  child: Text('Bring back to work'),
-                )
-              else
-                const PopupMenuItem(
-                  value: 'exit',
-                  child: Text('Exit worker'),
-                ),
-            ],
-          ),
+                'exit' => _confirmExit(context, ref, worker),
+                'reinstate' => ref.read(workerControllerProvider).reinstate(worker),
+                _ => null,
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(value: 'wage', child: Text('Change wage')),
+                if (worker.archived)
+                  const PopupMenuItem(
+                    value: 'reinstate',
+                    child: Text('Bring back to work'),
+                  )
+                else
+                  const PopupMenuItem(
+                    value: 'exit',
+                    child: Text('Exit worker'),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
         children: [
-          _IdentityCard(worker: worker, wage: currentWage, symbol: symbol),
+          _IdentityCard(
+            worker: worker,
+            wage: currentWage,
+            symbol: symbol,
+            showWage: role.canViewWages,
+          ),
           const SizedBox(height: 14),
           _CyclePicker(cycleKey: cycleKey),
           const SizedBox(height: 14),
@@ -107,7 +117,10 @@ class WorkerDetailScreen extends ConsumerWidget {
                 children: [
                   _CycleSummaryCard(result: value, cycle: cycle),
                   const SizedBox(height: 14),
-                  _PayableCard(result: value, symbol: symbol),
+                  if (role.canViewPayroll)
+                    _PayableCard(result: value, symbol: symbol)
+                  else
+                    const _HiddenForRoleNotice(),
                 ],
               ),
             _ => const Padding(
@@ -118,37 +131,41 @@ class WorkerDetailScreen extends ConsumerWidget {
           const SizedBox(height: 14),
           _LedgerCard(worker: worker, symbol: symbol),
           const SizedBox(height: 14),
-          _WageHistoryCard(
-            worker: worker,
-            wages: wages,
-            symbol: symbol,
-            onChange: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => WageChangeScreen(
-                  worker: worker,
-                  currentWage: currentWage,
-                ),
-              ),
+          if (role.canViewWages)
+            _WageHistoryCard(
+              worker: worker,
+              wages: wages,
+              symbol: symbol,
+              onChange: canManage
+                  ? () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => WageChangeScreen(
+                            worker: worker,
+                            currentWage: currentWage,
+                          ),
+                        ),
+                      )
+                  : null,
             ),
-          ),
           const SizedBox(height: 20),
-          if (!worker.archived)
-            OutlinedButton.icon(
-              onPressed: () => _confirmExit(context, ref, worker),
-              icon: const Icon(Icons.logout),
-              label: const Text('Exit worker'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Theme.of(context).colorScheme.error,
+          if (canManage)
+            if (!worker.archived)
+              OutlinedButton.icon(
+                onPressed: () => _confirmExit(context, ref, worker),
+                icon: const Icon(Icons.logout),
+                label: const Text('Exit worker'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+              )
+            else
+              NoticeBanner(
+                tone: NoticeTone.info,
+                icon: Icons.archive_outlined,
+                message: 'Archived on '
+                    '${Fmt.dayMedium.format(worker.exitDate ?? worker.joiningDate)}. '
+                    'All past attendance and payroll is kept.',
               ),
-            )
-          else
-            NoticeBanner(
-              tone: NoticeTone.info,
-              icon: Icons.archive_outlined,
-              message: 'Archived on '
-                  '${Fmt.dayMedium.format(worker.exitDate ?? worker.joiningDate)}. '
-                  'All past attendance and payroll is kept.',
-            ),
         ],
       ),
     );
@@ -218,11 +235,13 @@ class _IdentityCard extends StatelessWidget {
     required this.worker,
     required this.wage,
     required this.symbol,
+    required this.showWage,
   });
 
   final Worker worker;
   final Wage? wage;
   final String symbol;
+  final bool showWage;
 
   @override
   Widget build(BuildContext context) {
@@ -246,7 +265,9 @@ class _IdentityCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    wageHint(worker, wage, symbol),
+                    showWage
+                        ? wageHint(worker, wage, symbol)
+                        : 'Rate is hidden for your role',
                     style: text.bodyMedium?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -557,7 +578,7 @@ class _WageHistoryCard extends StatelessWidget {
   final Worker worker;
   final AsyncValue<List<Wage>> wages;
   final String symbol;
-  final VoidCallback onChange;
+  final VoidCallback? onChange;
 
   @override
   Widget build(BuildContext context) {
@@ -568,7 +589,9 @@ class _WageHistoryCard extends StatelessWidget {
     return SectionCard(
       title: 'Wage history',
       subtitle: 'Every rate is kept, oldest last',
-      trailing: TextButton(onPressed: onChange, child: const Text('Change')),
+      trailing: onChange == null
+          ? null
+          : TextButton(onPressed: onChange, child: const Text('Change')),
       child: list.isEmpty
           ? Text(
               'No rate on record yet.',
@@ -617,6 +640,23 @@ class _WageHistoryCard extends StatelessWidget {
                   ),
               ],
             ),
+    );
+  }
+}
+
+/// Stands in for [_PayableCard] when `role.canViewPayroll` is false - named
+/// in a sentence, not just absent. The same wording the ledger screen uses
+/// for the matching case, so a person who notices both never wonders if they
+/// mean different things.
+class _HiddenForRoleNotice extends StatelessWidget {
+  const _HiddenForRoleNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return const NoticeBanner(
+      tone: NoticeTone.info,
+      icon: Icons.visibility_off_outlined,
+      message: 'Payout and salary are hidden for your role.',
     );
   }
 }

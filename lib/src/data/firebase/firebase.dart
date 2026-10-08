@@ -1,4 +1,4 @@
-/// Firestore implementations of the seven repository interfaces in
+/// Firestore implementations of the eight repository interfaces in
 /// `lib/src/repositories/repositories.dart`.
 ///
 /// The app should import this one file and go through
@@ -14,6 +14,7 @@ export 'firebase_payroll_repository.dart';
 export 'firebase_repositories.dart';
 export 'firebase_session_repository.dart';
 export 'firebase_settings_repository.dart';
+export 'firebase_user_repository.dart';
 export 'firebase_worker_repository.dart';
 export 'firestore_codec.dart';
 export 'firestore_refs.dart';

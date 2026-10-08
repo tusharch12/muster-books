@@ -5,9 +5,11 @@ import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
 import '../../models/attendance_entry.dart';
 import '../../models/business_settings.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
+import 'users_screen.dart';
 
 /// Payroll policy. Every switch here changes money, so each one says what it
 /// does in a sentence rather than assuming the owner knows the jargon.
@@ -21,6 +23,7 @@ class SettingsScreen extends ConsumerWidget {
     final controller = ref.read(settingsControllerProvider);
     final resolver = ref.watch(cycleResolverProvider);
     final cycle = resolver.cycleFor(dateOnly(DateTime.now()));
+    final canManageUsers = ref.watch(roleProvider).canManageUsers;
 
     if (async case AsyncError(:final error)) {
       return Scaffold(
@@ -37,6 +40,22 @@ class SettingsScreen extends ConsumerWidget {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
         children: [
+          if (canManageUsers) ...[
+            SectionCard(
+              title: 'Users',
+              subtitle: 'Who may sign in, and what they may do',
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.group_outlined),
+                title: const Text('Manage users'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const UsersScreen()),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
           SectionCard(
             title: 'Weekly off',
             subtitle: 'The rest day, or days, for the whole business',

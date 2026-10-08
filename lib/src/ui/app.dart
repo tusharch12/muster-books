@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'shell/app_shell.dart';
+import 'auth/auth_gate.dart';
 import 'theme/app_theme.dart';
 
 /// Root widget. Light and dark are both first-class: a workshop office can be
@@ -16,7 +16,7 @@ class AttendanceApp extends StatelessWidget {
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: ThemeMode.system,
-      home: const AppShell(),
+      home: const AuthGate(),
     );
   }
 }

@@ -9,6 +9,7 @@ import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
 import '../../providers/attendance_providers.dart';
 import '../../providers/payroll_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../../providers/worker_providers.dart';
 import '../common/formatters.dart';
@@ -99,6 +100,20 @@ class MusterScreen extends ConsumerWidget {
     MusterRow row,
     DateTime day,
   ) async {
+    final role = ref.read(roleProvider);
+    if (!role.canMarkAttendance) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'You can view the register but cannot mark attendance. Ask '
+              'an admin to make changes.',
+            ),
+          ),
+        );
+      return;
+    }
     final dayStatus = ref.read(dayStatusProvider(day));
     if (!dayStatus.canEdit) {
       ScaffoldMessenger.of(context)

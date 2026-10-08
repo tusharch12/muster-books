@@ -82,11 +82,18 @@ SeedBundle todayTestSeed({DateTime? today}) {
 
 /// Pumps the Today screen over the deterministic seed and waits for the
 /// repository streams to deliver their first snapshot.
-Future<FakeStore> pumpTodayScreen(WidgetTester tester) async {
+///
+/// [overrides] are appended after the store override, so a caller can add a
+/// `sessionProvider` override (see `role_gating_test.dart`) without losing
+/// the deterministic seed.
+Future<FakeStore> pumpTodayScreen(
+  WidgetTester tester, {
+  List<Override> overrides = const [],
+}) async {
   final store = FakeStore.fromSeed(todayTestSeed());
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [fakeStoreProvider.overrideWithValue(store)],
+      overrides: [fakeStoreProvider.overrideWithValue(store), ...overrides],
       child: MaterialApp(
         theme: AppTheme.light(),
         home: const TodayScreen(),

@@ -2,6 +2,8 @@ import 'package:collection/collection.dart';
 
 import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
+import '../../core/roles.dart';
+import '../../models/app_user.dart';
 import '../../models/attendance_entry.dart';
 import '../../models/business_settings.dart';
 import '../../models/ledger.dart';
@@ -9,6 +11,7 @@ import '../../models/payroll_result.dart';
 import '../../models/wage.dart';
 import '../../models/worker.dart';
 import '../../repositories/repositories.dart';
+import 'fake_auth_directory.dart';
 import 'fake_store.dart';
 
 /// In-memory implementations of every repository interface.
@@ -16,34 +19,75 @@ import 'fake_store.dart';
 /// They exist so the app runs, is clickable end to end and is testable with no
 /// Firebase project at all. The Firestore versions are swapped in at the
 /// `ProviderScope` level; no widget knows the difference.
+///
+/// Thin wrapper over [FakeAuthDirectory], which does the actual bookkeeping.
+/// The directory is shared with [FakeUserRepository] (same provider), because
+/// both read and write the same uid-keyed membership list in the real app.
 class FakeSessionRepository implements SessionRepository {
-  FakeSessionRepository({Session? session})
-      : _session = session ??
-            const Session(
-              uid: 'owner-uid',
-              bizId: 'biz-demo',
-              displayName: 'Owner',
-            );
+  FakeSessionRepository(this._directory);
 
-  Session? _session;
+  final FakeAuthDirectory _directory;
 
   @override
-  Stream<Session?> watchSession() async* {
-    yield _session;
-  }
+  Stream<Session?> watchSession() => _directory.watchSession();
 
   @override
-  Future<Session> signIn() async {
-    _session ??= const Session(
-      uid: 'owner-uid',
-      bizId: 'biz-demo',
-      displayName: 'Owner',
-    );
-    return _session!;
-  }
+  Future<Session> signUpFirstAdmin({
+    required String email,
+    required String password,
+    required String name,
+    String? businessName,
+  }) =>
+      _directory.signUpFirstAdmin(
+        email: email,
+        password: password,
+        name: name,
+        businessName: businessName,
+      );
 
   @override
-  Future<void> signOut() async => _session = null;
+  Future<Session> signIn({required String email, required String password}) =>
+      _directory.signIn(email: email, password: password);
+
+  @override
+  Future<void> signOut() => _directory.signOut();
+}
+
+/// In-memory [UserRepository], scoped to one business's slice of the shared
+/// [FakeAuthDirectory].
+class FakeUserRepository implements UserRepository {
+  FakeUserRepository(this._directory, {required this.bizId});
+
+  final FakeAuthDirectory _directory;
+  final String bizId;
+
+  @override
+  Stream<List<AppUser>> watchUsers() => _directory.watchUsers(bizId);
+
+  @override
+  Future<List<AppUser>> getUsers() async => _directory.usersFor(bizId);
+
+  @override
+  Future<AppUser> addUser({
+    required String email,
+    required String password,
+    required String name,
+    required Role role,
+  }) =>
+      _directory.addUser(
+        bizId: bizId,
+        email: email,
+        password: password,
+        name: name,
+        role: role,
+      );
+
+  @override
+  Future<void> changeRole(String uid, Role role) =>
+      _directory.changeRole(bizId, uid, role);
+
+  @override
+  Future<void> removeUser(String uid) => _directory.removeUser(bizId, uid);
 }
 
 class FakeWorkerRepository implements WorkerRepository {

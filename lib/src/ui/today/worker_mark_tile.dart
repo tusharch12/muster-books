@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/attendance_entry.dart';
 import '../../models/worker.dart';
 import '../../providers/attendance_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../../providers/worker_providers.dart';
 import '../common/formatters.dart';
@@ -29,13 +30,18 @@ class WorkerMarkTile extends ConsumerWidget {
       entryForProvider((workerId: worker.id, date: date)),
     );
     final dayStatus = ref.watch(dayStatusProvider(date));
+    final role = ref.watch(roleProvider);
     final wage = ref.watch(currentWageProvider(worker.id));
     final symbol = ref.watch(currencySymbolProvider);
     final style = StatusPalette.of(context, entry?.status);
-    final canEdit = dayStatus.canEdit;
+    final canMark = role.canMarkAttendance;
+    final canEdit = dayStatus.canEdit && canMark;
 
     void explainReadOnly() {
-      final message = dayStatus.message;
+      final message = !canMark
+          ? 'You can view attendance but cannot mark it. Ask an admin to '
+              'make changes.'
+          : dayStatus.message;
       if (message == null) return;
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
@@ -93,21 +99,28 @@ class WorkerMarkTile extends ConsumerWidget {
                         ],
                       ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      wageHint(worker, wage, symbol),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                    // Wage is a rate, not an attendance fact - gated on
+                    // canViewWages specifically, independently of whether this
+                    // role may mark attendance at all.
+                    if (role.canViewWages) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        wageHint(worker, wage, symbol),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
+                    ],
                     // Overtime is common in this business, so it lives on the
                     // row rather than two taps deep in the status sheet. It
                     // only appears once the day has a status: overtime cannot
                     // exist without one, and showing 25 dead steppers on an
-                    // unmarked morning is noise.
-                    if (entry != null) ...[
+                    // unmarked morning is noise. Removed outright (not just
+                    // disabled) for a role that cannot mark attendance at
+                    // all - there is nothing to step towards.
+                    if (entry != null && canMark) ...[
                       const SizedBox(height: 4),
                       _OvertimeStepper(
                         worker: worker,
@@ -141,7 +154,7 @@ class WorkerMarkTile extends ConsumerWidget {
                   ],
                 ),
               ),
-              _QuickMarkButton(worker: worker, date: date, entry: entry),
+              if (canMark) _QuickMarkButton(worker: worker, date: date, entry: entry),
             ],
           ),
         ),

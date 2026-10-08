@@ -10,16 +10,18 @@ import 'firebase_ledger_repository.dart';
 import 'firebase_payroll_repository.dart';
 import 'firebase_session_repository.dart';
 import 'firebase_settings_repository.dart';
+import 'firebase_user_repository.dart';
 import 'firebase_worker_repository.dart';
 import 'firestore_refs.dart';
 
-/// One place that builds all seven Firestore repositories for a business.
+/// One place that builds all eight Firestore repositories for a business.
 ///
 /// Typical wiring:
 ///
 /// ```dart
 /// await FirebaseRepositories.initialize();          // once, before runApp
-/// final session = await firebaseSession().signIn();
+/// final session =
+///     await firebaseSession().signIn(email: email, password: password);
 /// final repos = FirebaseRepositories.forBusiness(session.bizId);
 /// ```
 ///
@@ -31,6 +33,7 @@ class FirebaseRepositories {
     required this.bizId,
     required this.refs,
     required this.session,
+    required this.users,
     required this.workers,
     required this.attendance,
     required this.settings,
@@ -53,6 +56,7 @@ class FirebaseRepositories {
       bizId: bizId,
       refs: refs,
       session: FirebaseSessionRepository(auth: auth, firestore: refs.db),
+      users: FirebaseUserRepository(refs),
       workers: FirebaseWorkerRepository(refs),
       attendance: FirebaseAttendanceRepository(refs),
       settings: FirebaseSettingsRepository(refs),
@@ -66,6 +70,7 @@ class FirebaseRepositories {
   final FirestoreRefs refs;
 
   final SessionRepository session;
+  final UserRepository users;
   final WorkerRepository workers;
   final AttendanceRepository attendance;
   final SettingsRepository settings;

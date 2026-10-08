@@ -2,11 +2,70 @@ import 'dart:math';
 
 import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
+import '../../core/roles.dart';
+import '../../models/app_user.dart';
 import '../../models/attendance_entry.dart';
 import '../../models/business_settings.dart';
 import '../../models/ledger.dart';
 import '../../models/wage.dart';
 import '../../models/worker.dart';
+
+/// The single business every fake repository operates on. A constant rather
+/// than something derived, because the fakes are intentionally single-tenant
+/// (see `repository_providers.dart`) - there is exactly one [FakeStore] and
+/// one business id for it to agree with.
+const String demoBizId = 'biz-demo';
+
+/// One seeded sign-in credential plus the membership document it logs into.
+///
+/// Shaped as a record-friendly typedef so `FakeAuthDirectory.seed` can accept
+/// it without this file importing anything from `data/fakes/fake_auth_directory.dart`
+/// - seed data describes fixtures, it does not depend on how a particular
+/// fake chooses to store them.
+typedef SeedAccount = ({String uid, String email, String password, AppUser user});
+
+/// The demo business's two sign-ins: one admin, one normal user, so the
+/// role-gated screens have something real to show without extra setup.
+///
+/// Credentials are deliberately simple and printed here in a doc comment
+/// rather than hidden - this is fixture data for a login screen with no
+/// Firebase behind it, not a real account.
+///
+///  * `owner@musterbooks.test` / `admin123` - admin, does everything.
+///  * `supervisor@musterbooks.test` / `user123` - normal user, read-only.
+List<SeedAccount> buildSeedAccounts({DateTime? now}) {
+  final stamp = dateOnly(now ?? DateTime.now());
+  return [
+    (
+      uid: 'owner-uid',
+      email: 'owner@musterbooks.test',
+      password: 'admin123',
+      user: AppUser(
+        id: 'owner-uid',
+        bizId: demoBizId,
+        email: 'owner@musterbooks.test',
+        name: 'Owner',
+        role: Role.admin,
+        createdAt: stamp,
+        updatedAt: stamp,
+      ),
+    ),
+    (
+      uid: 'user-uid',
+      email: 'supervisor@musterbooks.test',
+      password: 'user123',
+      user: AppUser(
+        id: 'user-uid',
+        bizId: demoBizId,
+        email: 'supervisor@musterbooks.test',
+        name: 'Site Supervisor',
+        role: Role.user,
+        createdAt: stamp,
+        updatedAt: stamp,
+      ),
+    ),
+  ];
+}
 
 /// Everything the in-memory backend starts life with.
 class SeedBundle {

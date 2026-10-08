@@ -1,21 +1,27 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../../core/roles.dart';
+import '../../models/app_user.dart';
 import '../../models/business_settings.dart';
 import '../../repositories/repositories.dart';
+import '../auth_exceptions.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
 
-/// Firebase Auth backed [SessionRepository].
+/// Firebase Auth + Firestore backed [SessionRepository].
 ///
-/// This is an owner-only app: one person marks attendance for their own
-/// workers, and there are no per-worker logins to manage. Anonymous sign-in is
-/// therefore the whole auth story for now - it gives a durable uid (and so a
-/// durable `bizId`) with no password for a site supervisor to forget.
+/// Email and password, not anonymous sign-in: this app now has two roles per
+/// business, and a role needs a durable identity that survives a reinstall -
+/// an anonymous uid survives nothing. See the class comment on
+/// `SessionRepository` for the two ways in (sign up the first admin, or be
+/// added by one).
 ///
-/// Upgrading later is deliberately non-breaking: `linkWithCredential` on the
-/// anonymous user keeps the same uid, so the business and all of its data stay
-/// where they are when phone or Google sign-in is added.
+/// `bizId` is **read from the signed-in user's document**, not derived from
+/// the uid, with one exception: [signUpFirstAdmin] still mints `bizId` as the
+/// new admin's own uid, so a business keeps a cheap, lookup-free identity for
+/// its creator - it simply stops being a rule enforced for every account and
+/// becomes a value stored once, on the first one.
 class FirebaseSessionRepository implements SessionRepository {
   FirebaseSessionRepository({FirebaseAuth? auth, FirebaseFirestore? firestore})
       : _auth = auth ?? FirebaseAuth.instance,
@@ -24,67 +30,173 @@ class FirebaseSessionRepository implements SessionRepository {
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
 
-  /// `bizId` is the owner's uid.
+  /// Reactive to **both** who is signed in and that uid's own `/users/{uid}`
+  /// document - not just a one-off read at sign-in. Two things fall out of
+  /// that:
   ///
-  /// Deriving it rather than storing it means the security rules can compare
-  /// `request.auth.uid == bizId` directly, with no lookup document and so no
-  /// read on every single rule evaluation.
-  static String bizIdForUid(String uid) => uid;
+  ///  * a role changed by an admin on another device is reflected here
+  ///    without a sign-out and back in;
+  ///  * a uid whose membership document has been deleted (see
+  ///    [UserRepository.removeUser]) resolves to `null` the moment that
+  ///    happens, not just the next time this stream happens to restart. A
+  ///    signed-in uid with no document is signed out, never a guest with
+  ///    reduced rights - see the "membership is the permission" note on
+  ///    [AppUser].
+  @override
+  Stream<Session?> watchSession() => _auth.authStateChanges().asyncExpand((user) {
+        if (user == null) return Stream.value(null);
+        return FirestoreRefs.users(_db).doc(user.uid).snapshots().map((snap) {
+          if (!snap.exists) return null;
+          final appUser = AppUser.fromMap(snap.id, dataOf(snap));
+          return Session(
+            uid: appUser.id,
+            bizId: appUser.bizId,
+            role: appUser.role,
+            displayName: appUser.name,
+            email: appUser.email,
+          );
+        });
+      });
 
   @override
-  Stream<Session?> watchSession() => _auth.authStateChanges().map(
-        (user) => user == null ? null : _sessionFor(user),
+  Future<Session> signUpFirstAdmin({
+    required String email,
+    required String password,
+    required String name,
+    String? businessName,
+  }) async {
+    final normalizedEmail = email.trim();
+    final trimmedName = name.trim();
+
+    UserCredential cred;
+    try {
+      cred = await _auth.createUserWithEmailAndPassword(
+        email: normalizedEmail,
+        password: password,
       );
+    } on FirebaseAuthException catch (e) {
+      throw _mapSignUpError(e);
+    }
+
+    final user = cred.user;
+    if (user == null) {
+      throw const InvalidCredentialsException('Could not create the account.');
+    }
+
+    // The new admin's own uid, per this class's comment - the one place
+    // `bizId` is still derived rather than read back.
+    final bizId = user.uid;
+    final refs = FirestoreRefs(bizId, firestore: _db);
+    final displayName = trimmedName.isEmpty ? normalizedEmail : trimmedName;
+    final appUser = AppUser(
+      id: user.uid,
+      bizId: bizId,
+      email: normalizedEmail,
+      name: displayName,
+      role: Role.admin,
+    );
+
+    // One batch: an auth account whose business or membership document
+    // failed to write is an account that can sign in and see nothing, and a
+    // business with no admin document is already the state
+    // `checkKeepsAnAdmin` exists to prevent.
+    final batch = _db.batch();
+    batch.set(
+      FirestoreRefs.users(_db).doc(user.uid),
+      toFirestore({...appUser.toMap(), 'createdAt': serverNow(), 'updatedAt': serverNow()}),
+    );
+    batch.set(
+      refs.business,
+      toFirestore({
+        'name': businessName?.trim().isNotEmpty == true
+            ? businessName!.trim()
+            : '$displayName\'s business',
+        'ownerUid': user.uid,
+        'createdAt': serverNow(),
+      }),
+    );
+    batch.set(refs.settings, toFirestore(const BusinessSettings().toMap()));
+    await batch.commit();
+
+    return Session(
+      uid: user.uid,
+      bizId: bizId,
+      role: Role.admin,
+      displayName: displayName,
+      email: normalizedEmail,
+    );
+  }
 
   @override
-  Future<Session> signIn() async {
-    final user = _auth.currentUser ?? (await _auth.signInAnonymously()).user;
-    if (user == null) {
-      throw StateError('Anonymous sign-in returned no user.');
+  Future<Session> signIn({required String email, required String password}) async {
+    UserCredential cred;
+    try {
+      cred = await _auth.signInWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw _mapSignInError(e);
     }
-    await _ensureBusiness(user);
-    return _sessionFor(user);
+
+    final user = cred.user;
+    if (user == null) {
+      throw const InvalidCredentialsException();
+    }
+
+    final doc = await getTolerant(FirestoreRefs.users(_db).doc(user.uid));
+    if (!doc.exists) {
+      // See the class comment on `UserRepository.removeUser`: a credential
+      // that outlives its membership must resolve to signed out, not to a
+      // session built from nothing.
+      await _auth.signOut();
+      throw const NoMembershipException();
+    }
+
+    final appUser = AppUser.fromMap(doc.id, dataOf(doc));
+    return Session(
+      uid: appUser.id,
+      bizId: appUser.bizId,
+      role: appUser.role,
+      displayName: appUser.name,
+      email: appUser.email,
+    );
   }
 
   @override
   Future<void> signOut() => _auth.signOut();
 
-  Session _sessionFor(User user) => Session(
-        uid: user.uid,
-        bizId: bizIdForUid(user.uid),
-        displayName: user.displayName,
-      );
-
-  /// Creates `/businesses/{bizId}` and a default `settings/config` on first
-  /// sign-in.
-  ///
-  /// Both writes are conditional on the document being absent, so a returning
-  /// user never has their business renamed or their payroll policy reset back
-  /// to defaults. Uses `merge: true` so a concurrent writer (a second device
-  /// signing in at the same moment) cannot clobber fields either.
-  Future<void> _ensureBusiness(User user) async {
-    final refs = FirestoreRefs(bizIdForUid(user.uid), firestore: _db);
-
-    final biz = await getTolerant(refs.business);
-    if (!biz.exists) {
-      await refs.business.set(
-        toFirestore({
-          'name': user.displayName?.isNotEmpty == true
-              ? user.displayName
-              : 'My business',
-          'ownerUid': user.uid,
-          'createdAt': serverNow(),
-        }),
-        SetOptions(merge: true),
-      );
+  Exception _mapSignInError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'user-not-found':
+        return const AccountNotFoundException();
+      case 'wrong-password':
+      case 'invalid-credential':
+      case 'invalid-email':
+        return const InvalidCredentialsException();
+      case 'user-disabled':
+        return const InvalidCredentialsException('This account has been disabled.');
+      case 'network-request-failed':
+        return const OfflineAuthException();
+      default:
+        return InvalidCredentialsException(e.message ?? 'Could not sign in.');
     }
+  }
 
-    final settings = await getTolerant(refs.settings);
-    if (!settings.exists) {
-      await refs.settings.set(
-        toFirestore(const BusinessSettings().toMap()),
-        SetOptions(merge: true),
-      );
+  Exception _mapSignUpError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'email-already-in-use':
+        return const EmailAlreadyInUseException();
+      case 'weak-password':
+        return const InvalidCredentialsException(
+          'Choose a password of at least six characters.',
+        );
+      case 'invalid-email':
+        return const InvalidCredentialsException('That email address looks wrong.');
+      case 'network-request-failed':
+        return const OfflineAuthException();
+      default:
+        return InvalidCredentialsException(e.message ?? 'Could not create the account.');
     }
   }
 }

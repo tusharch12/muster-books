@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/enums.dart';
 import '../../models/ledger.dart';
 import '../../providers/ledger_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
@@ -29,10 +30,11 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
     final vocab = ref.watch(ledgerVocabularyProvider(_type));
     final partiesAsync = ref.watch(ledgerPartiesProvider(_type));
     final symbol = ref.watch(currencySymbolProvider);
+    final canRecord = ref.watch(roleProvider).canRecordLedgerEntries;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ledger')),
-      floatingActionButton: _type == LedgerPartyType.supplier
+      floatingActionButton: _type == LedgerPartyType.supplier && canRecord
           ? FloatingActionButton.extended(
               heroTag: 'fab-add-supplier',
               onPressed: _addSupplier,

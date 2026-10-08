@@ -5,6 +5,7 @@ import '../../core/enums.dart';
 import '../../models/ledger.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/payroll_providers.dart';
+import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
@@ -32,6 +33,7 @@ class LedgerScreen extends ConsumerWidget {
     final entriesAsync = ref.watch(ledgerEntriesProvider(partyId));
     final statement = ref.watch(statementProvider(partyId));
     final symbol = ref.watch(currencySymbolProvider);
+    final role = ref.watch(roleProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -41,16 +43,18 @@ class LedgerScreen extends ConsumerWidget {
           child: Container(height: 1, color: Theme.of(context).dividerColor),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fab-add-ledger-entry',
-        onPressed: () => showLedgerEntrySheet(
-          context,
-          partyId: partyId,
-          partyType: partyType,
-        ),
-        icon: const Icon(Icons.add),
-        label: const Text('Add entry'),
-      ),
+      floatingActionButton: role.canRecordLedgerEntries
+          ? FloatingActionButton.extended(
+              heroTag: 'fab-add-ledger-entry',
+              onPressed: () => showLedgerEntrySheet(
+                context,
+                partyId: partyId,
+                partyType: partyType,
+              ),
+              icon: const Icon(Icons.add),
+              label: const Text('Add entry'),
+            )
+          : null,
       body: switch (entriesAsync) {
         AsyncError(:final error) => ErrorState(
             message: 'Could not load this account.\n$error',
@@ -65,8 +69,17 @@ class LedgerScreen extends ConsumerWidget {
                 vocab: vocab,
                 symbol: symbol,
               ),
-              if (party?.linkedWorkerId case final String workerId)
-                _NetPayoutStrip(workerId: workerId, symbol: symbol),
+              if (party?.linkedWorkerId != null)
+                if (!role.canViewPayroll)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: Text(
+                      'Payout and salary are hidden for your role.',
+                      style: TextStyle(fontStyle: FontStyle.italic),
+                    ),
+                  )
+                else if (party?.linkedWorkerId case final String workerId)
+                  _NetPayoutStrip(workerId: workerId, symbol: symbol),
               Expanded(
                 child: statement.isEmpty
                     ? EmptyState(
@@ -273,13 +286,14 @@ class _StatementTile extends ConsumerWidget {
     final entry = line.entry;
     final isDebit = entry.direction == LedgerDirection.debit;
     final amountColor = isDebit ? scheme.error : scheme.primary;
+    final canRecord = ref.watch(roleProvider).canRecordLedgerEntries;
 
     return Container(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
       ),
       child: ListTile(
-        onLongPress: () => _confirmDelete(context, ref),
+        onLongPress: canRecord ? () => _confirmDelete(context, ref) : null,
         leading: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
