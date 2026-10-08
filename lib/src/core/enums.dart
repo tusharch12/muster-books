@@ -134,9 +134,15 @@ enum LedgerEntryType {
   ///
   ///  * An advance, fine or deduction always increases what a party owes us.
   ///  * A bill received means we owe them, so it goes the other way.
-  ///  * **Payment depends on the party.** Handing cash to a worker reduces
-  ///    what they owe us; handing cash to a supplier reduces what we owe
-  ///    them, which moves the balance the opposite way.
+  ///  * **Payment depends on the party, and the direction of the cash is
+  ///    opposite in the two cases.** A worker `payment` records cash the
+  ///    *worker hands back* to settle an advance, which reduces what they
+  ///    owe us. A supplier `payment` records cash *we hand them*, which
+  ///    reduces what we owe. Same entry type, opposite real-world
+  ///    transaction - that is precisely why this cannot be one fixed
+  ///    direction. Any code that reads a worker's ledger must treat
+  ///    `payment` as money coming in, not going out - see the bug this
+  ///    caused once in `lib/src/providers/real_payroll_source.dart`.
   ///  * A credit note reduces what we owe, so it moves toward positive.
   LedgerDirection directionFor(LedgerPartyType party) => switch (this) {
         advance || fine || deduction => LedgerDirection.debit,

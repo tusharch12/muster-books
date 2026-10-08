@@ -88,12 +88,24 @@ class RealPayrollSource implements PayrollSource {
     ];
   }
 
-  /// Advances taken and deductions applied inside this cycle.
+  /// Advances outstanding and deductions applied inside this cycle, net of
+  /// anything the worker has already handed back.
   ///
   /// Read-only: it finds the worker's existing ledger account rather than
   /// calling `ensureWorkerParty`, because viewing a payslip should not create
   /// an account as a side effect. A worker with no account yet simply has
   /// nothing to settle.
+  ///
+  /// This used to sum `e.amount` per entry *type* and skip `payment`
+  /// entirely, which never consulted [LedgerEntry.direction]. A worker who
+  /// took a 5000 advance and handed back 3000 in cash mid-cycle was reported
+  /// as owing the full 5000 - docked twice for the same 3000, while the
+  /// ledger still (correctly) showed 2000 outstanding afterwards, ready to
+  /// be "recovered" a third time next cycle. The fix is to use the same
+  /// signed-sum convention the ledger statement itself uses
+  /// ([LedgerEntry.signedAmount] - see `ledger_providers.dart`'s running
+  /// balance), split across the two display buckets `PayrollResult` wants
+  /// rather than collapsed into one.
   Future<(double, double)> _ledgerTotals(
     Worker worker,
     AttendanceCycle cycle,
@@ -116,14 +128,23 @@ class RealPayrollSource implements PayrollSource {
       switch (e.type) {
         case LedgerEntryType.advance:
           advances += e.amount;
+        case LedgerEntryType.payment:
+          // A worker payment is a credit (see LedgerEntryType.directionFor):
+          // it settles what they owe, so it reduces the advance bucket
+          // rather than being ignored. Not clamped to zero here - a
+          // payment larger than this cycle's advance is settling an older
+          // balance, and should reduce this cycle's withholding exactly as
+          // the ledger statement already shows it doing.
+          advances -= e.amount;
         case LedgerEntryType.fine:
         case LedgerEntryType.deduction:
           deductions += e.amount;
-        case LedgerEntryType.payment:
         case LedgerEntryType.bill:
         case LedgerEntryType.credit:
-          // Settlement and supplier-side entries do not reduce what this
-          // cycle owes; they are what the payout itself records.
+          // Supplier-side entry types. LedgerEntryType.forParty(worker)
+          // never offers these on a worker's account, so this arm should be
+          // unreachable in practice - kept explicit, rather than a
+          // catch-all, so a future entry type cannot fall through unhandled.
           break;
       }
     }
