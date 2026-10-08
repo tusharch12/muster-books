@@ -1,4 +1,6 @@
 import '../core/enums.dart';
+import '../core/roles.dart';
+import '../models/app_user.dart';
 import '../models/attendance_entry.dart';
 import '../models/business_settings.dart';
 import '../models/ledger.dart';
@@ -6,26 +8,172 @@ import '../models/payroll_result.dart';
 import '../models/wage.dart';
 import '../models/worker.dart';
 
-/// Who is signed in, and which business they are operating on.
+/// Who is signed in, which business they are operating on, and what they may
+/// do in it.
+///
+/// This is the projection of the signed-in [AppUser] that the UI gates on, and
+/// it is intentionally the smallest one: identity, business, role. Screens ask
+/// `session.role.canViewWages`; nothing needs the rest of the user document.
 class Session {
   const Session({
     required this.uid,
     required this.bizId,
+    required this.role,
     this.displayName,
+    this.email,
   });
 
   final String uid;
+
+  /// Read from the user document, no longer derived from [uid]. A business has
+  /// several users now, so there is nothing to derive it from.
   final String bizId;
+
+  /// What this session may do. Required, and with no default on purpose: a
+  /// role is the one field where a convenient fallback is a security bug
+  /// waiting to happen. The data layer that built this session read a real
+  /// user document, or it should have yielded null instead.
+  final Role role;
+
+  /// Sourced from [AppUser.name].
   final String? displayName;
 
+  /// Sourced from [AppUser.email]. Here so a screen can show who is signed in
+  /// without fetching the user document, and so [actor] has a human-readable
+  /// fallback.
+  final String? email;
+
   /// Stamped onto `markedBy` / `editedBy` / `lockedBy`.
-  String get actor => displayName?.isNotEmpty == true ? displayName! : uid;
+  ///
+  /// These strings are audit history: they are written once and read back
+  /// years later, so the preference is for whatever a person will still
+  /// recognise. Name first, then the email address now that there is one, and
+  /// a uid only when nothing else exists.
+  String get actor {
+    if (displayName?.isNotEmpty == true) return displayName!;
+    if (email?.isNotEmpty == true) return email!;
+    return uid;
+  }
+
+  /// Prefer a named capability (`session.role.canManageUsers`) in screens.
+  /// This is for the few places that genuinely mean the role itself, such as
+  /// counting admins.
+  bool get isAdmin => role == Role.admin;
 }
 
+/// Email and password, and nothing else.
+///
+/// The app used to sign in anonymously: one owner, one device, `bizId == uid`,
+/// no password for a site supervisor to forget. Roles end that. Two people
+/// with different permissions need two durable identities that survive a
+/// reinstall, and an anonymous uid survives nothing.
+///
+/// There is exactly one route into a business per account:
+///
+///  * [signUpFirstAdmin] **creates a business.** It is the only sign-up, and
+///    the account it creates is that business's first admin. It is public
+///    because it has to be - nobody exists yet to authorise it - and it is
+///    harmless because it cannot touch an existing business, only start a new
+///    one.
+///  * Every later account is created by an admin through [UserRepository].
+///    There is deliberately no general sign-up: this is a business's private
+///    ledger, and a self-service form would mean a stranger choosing their own
+///    way in. Access is granted, never requested.
+///
+/// Password reset flows are not part of this contract yet. An admin can
+/// re-create an account; add a reset when the owner asks for one.
 abstract class SessionRepository {
+  /// Null when nobody is signed in - **and also when a signed-in uid has no
+  /// user document in any business**. A removed user whose auth credential
+  /// still works is signed out, not a guest with reduced rights. See the
+  /// "membership is the permission" note on [AppUser].
   Stream<Session?> watchSession();
-  Future<Session> signIn();
+
+  /// Creates a brand-new business and its first admin, in that order.
+  ///
+  /// Implementations must treat this as one unit: an auth account whose
+  /// business or user document failed to write is an account that can sign in
+  /// and see nothing, and a business with no user document has no admin and so
+  /// is already in the state [checkKeepsAnAdmin] exists to prevent.
+  ///
+  /// [businessName] is optional - the existing data layer falls back to the
+  /// person's name, then to a literal.
+  Future<Session> signUpFirstAdmin({
+    required String email,
+    required String password,
+    required String name,
+    String? businessName,
+  });
+
+  /// Signs an existing account in and resolves its business and role from its
+  /// user document. Must fail, rather than inventing a session, when the
+  /// credential is valid but no user document exists.
+  Future<Session> signIn({
+    required String email,
+    required String password,
+  });
+
   Future<void> signOut();
+}
+
+/// Admin-only user management for one business.
+///
+/// Enforcement is the data layer's and the security rules' job - an interface
+/// cannot stop a caller - but the shape here is chosen to make misuse take
+/// effort:
+///
+///  * **No `bizId` parameter anywhere.** An instance is bound to the
+///    signed-in business the way the other repositories are, so there is no
+///    argument a caller could pass to address somebody else's users.
+///  * **No `updateUser(AppUser)`.** A blanket setter would let "rename a user"
+///    carry a role change, a business change or an email rewrite in the same
+///    write, and a screen that forgot to re-read first would roll back a
+///    promotion made elsewhere. [changeRole] is the only way a role moves.
+///  * Every mutating method refuses the last-admin case.
+abstract class UserRepository {
+  /// Everyone in this business, for the user-management screen.
+  Stream<List<AppUser>> watchUsers();
+
+  /// Read-once form, and the list the last-admin guard should be fed from
+  /// inside a transaction.
+  Future<List<AppUser>> getUsers();
+
+  /// Creates an account and its membership in this business.
+  ///
+  /// Implementation note for whoever wires this up: a client cannot create an
+  /// account for someone else without being signed in as them -
+  /// `createUserWithEmailAndPassword` replaces the current session. Doing this
+  /// from the admin's device needs a secondary `FirebaseApp` whose auth state
+  /// is thrown away afterwards; the alternative is a callable function holding
+  /// the Admin SDK. Pick one before building the add-user screen, because the
+  /// answer decides whether the admin gets bounced back to the login screen.
+  ///
+  /// No last-admin concern here: adding a user can only raise the admin count.
+  Future<AppUser> addUser({
+    required String email,
+    required String password,
+    required String name,
+    required Role role,
+  });
+
+  /// Promotes or demotes [uid].
+  ///
+  /// Must refuse with [LastAdminException] when this would demote the only
+  /// admin, checked with [checkKeepsAnAdmin] against the user list read in
+  /// the same transaction - a check against a list read a moment earlier can
+  /// be raced by a second admin being demoted on another device.
+  Future<void> changeRole(String uid, Role role);
+
+  /// Revokes [uid]'s membership of this business.
+  ///
+  /// This deletes the user document. It does not delete the auth credential,
+  /// which a client has no right to do for another person, so the credential
+  /// may still authenticate afterwards and must resolve to no session - see
+  /// [watchSession] and the note on [AppUser].
+  ///
+  /// Must refuse with [LastAdminException] when [uid] is the only admin, on
+  /// the same terms as [changeRole].
+  Future<void> removeUser(String uid);
 }
 
 abstract class WorkerRepository {
