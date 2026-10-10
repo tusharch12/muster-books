@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/discount.dart';
 import '../core/roles.dart';
 import '../models/bill.dart';
 import '../models/bill_line_item.dart';
@@ -38,13 +39,20 @@ class BillController {
   /// Builds and posts a bill. [billNumber] and [id] are ignored - the
   /// repository claims both - so a caller only ever has to describe what is
   /// being billed.
+  ///
+  /// Each line item carries its own discount, if any, inside [lineItems]
+  /// itself (see `BillLineItem.discount`) - this signature only needs a
+  /// separate [discount] for the bill-level one, applied once to the sum of
+  /// those already-item-discounted lines (see `Bill`'s class doc comment for
+  /// the exact order). [gstPercent] replaces the old reference-only tax
+  /// figure: it is the one real rate input GST is now computed from.
   Future<String> createBill({
     required String partyId,
     required DateTime date,
     required List<BillLineItem> lineItems,
-    double? discount,
+    Discount? discount,
     String? gstin,
-    double? taxAmount,
+    double? gstPercent,
     String? note,
     required String createdBy,
   }) =>
@@ -57,7 +65,7 @@ class BillController {
               lineItems: lineItems,
               discount: discount,
               gstin: gstin,
-              taxAmount: taxAmount,
+              gstPercent: gstPercent,
               note: note?.trim().isEmpty == true ? null : note?.trim(),
               createdBy: createdBy,
             ),

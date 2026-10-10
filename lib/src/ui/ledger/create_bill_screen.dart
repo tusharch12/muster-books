@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/attendance_cycle.dart';
+import '../../core/discount.dart';
 import '../../core/enums.dart';
 import '../../models/bill_line_item.dart';
 import '../../models/ledger.dart';
@@ -14,9 +15,9 @@ import '../common/formatters.dart';
 
 /// Raise a sales bill on a customer, or record a purchase bill from a
 /// supplier - one full-screen form either way, matching the approved design:
-/// itemised line items with a live subtotal, an optional flat-rupee
-/// discount, a visually separate GST reference card that never touches the
-/// total, and a confirm dialog before posting.
+/// itemised line items (each with its own optional discount), a bill-level
+/// discount applied to their sum, a GST rate that is actually calculated
+/// into the total, and a confirm dialog before posting.
 ///
 /// [partyId] is pre-filled and locked (with a "Change" affordance) when this
 /// is opened from inside a party's Bills tab - the normal path. When it is
@@ -38,36 +39,78 @@ class CreateBillScreen extends ConsumerStatefulWidget {
   ConsumerState<CreateBillScreen> createState() => _CreateBillScreenState();
 }
 
+/// `18` for a whole rate, `18.5` for a fractional one - no trailing zero.
+/// Shared by every discount/GST label on this screen.
+String _fmtPercent(double value) =>
+    value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+
+/// A percentage discount or GST rate over 100% is always a typo, not a
+/// legitimate rate - everything else about a discount's size (a flat amount
+/// bigger than what it is applied against) is left to the repository's
+/// negative-total guard, same as before.
+String? _percentValidator(DiscountType type, String? raw) {
+  if (type != DiscountType.percent) return null;
+  final value = double.tryParse((raw ?? '').trim());
+  if (value != null && value > 100) return 'Cannot exceed 100%';
+  return null;
+}
+
 class _LineItemRow {
   _LineItemRow({String description = '', double? quantity, double? rate})
       : description = TextEditingController(text: description),
         quantity = TextEditingController(
           text: quantity == null ? '' : Fmt.days(quantity),
         ),
-        rate = TextEditingController(text: rate?.toStringAsFixed(0) ?? '');
+        rate = TextEditingController(text: rate?.toStringAsFixed(0) ?? ''),
+        discountValue = TextEditingController();
 
   final TextEditingController description;
   final TextEditingController quantity;
   final TextEditingController rate;
+  final TextEditingController discountValue;
 
-  double get amount =>
+  /// Collapsed by default - see the class doc comment on [CreateBillScreen]:
+  /// most lines never need their own discount, so the field for one is
+  /// hidden until a "+ Add discount" affordance reveals it.
+  bool discountEnabled = false;
+  DiscountType discountType = DiscountType.flat;
+
+  double get grossAmount =>
       (double.tryParse(quantity.text.trim()) ?? 0) *
       (double.tryParse(rate.text.trim()) ?? 0);
+
+  /// This line's own discount, or `null` if it has none - either because
+  /// the "+ Add discount" affordance was never used, or because it was used
+  /// but no value was typed yet.
+  Discount? get discount {
+    if (!discountEnabled) return null;
+    final value = double.tryParse(discountValue.text.trim()) ?? 0;
+    if (value <= 0) return null;
+    return Discount(type: discountType, value: value);
+  }
+
+  double get netAmount => grossAmount - (discount?.amountOff(grossAmount) ?? 0);
 
   void dispose() {
     description.dispose();
     quantity.dispose();
     rate.dispose();
+    discountValue.dispose();
   }
 }
 
 class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _discount = TextEditingController();
   final _gstin = TextEditingController();
-  final _taxAmount = TextEditingController();
+  final _gstPercent = TextEditingController();
   final _note = TextEditingController();
   final _lines = <_LineItemRow>[_LineItemRow()];
+
+  /// Same progressive-disclosure shape as a line's own discount, one level
+  /// up - see [_LineItemRow.discountEnabled].
+  bool _billDiscountEnabled = false;
+  DiscountType _billDiscountType = DiscountType.flat;
+  final _billDiscountValue = TextEditingController();
 
   String? _partyId;
   DateTime _date = dateOnly(DateTime.now());
@@ -81,21 +124,42 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
 
   @override
   void dispose() {
-    _discount.dispose();
     _gstin.dispose();
-    _taxAmount.dispose();
+    _gstPercent.dispose();
     _note.dispose();
+    _billDiscountValue.dispose();
     for (final line in _lines) {
       line.dispose();
     }
     super.dispose();
   }
 
-  double get _subtotal => _lines.fold(0.0, (sum, l) => sum + l.amount);
+  /// Sum of every line's [_LineItemRow.netAmount] - i.e. after each line's
+  /// own discount, but before the bill-level one. Mirrors `Bill.itemSubtotal`
+  /// exactly, so the screen's running total agrees with what the repository
+  /// will actually compute once posted.
+  double get _itemSubtotal => _lines.fold(0.0, (sum, l) => sum + l.netAmount);
 
-  double get _discountValue => double.tryParse(_discount.text.trim()) ?? 0;
+  /// The bill-level discount, or `null` on the same "enabled but empty"
+  /// terms as [_LineItemRow.discount].
+  Discount? get _billDiscount {
+    if (!_billDiscountEnabled) return null;
+    final value = double.tryParse(_billDiscountValue.text.trim()) ?? 0;
+    if (value <= 0) return null;
+    return Discount(type: _billDiscountType, value: value);
+  }
 
-  double get _total => (_subtotal - _discountValue).clamp(0, double.infinity);
+  double get _subtotalAfterDiscount =>
+      _itemSubtotal - (_billDiscount?.amountOff(_itemSubtotal) ?? 0);
+
+  double? get _gstPercentValue {
+    final value = double.tryParse(_gstPercent.text.trim());
+    return (value == null || value <= 0) ? null : value;
+  }
+
+  double get _taxAmount => _subtotalAfterDiscount * (_gstPercentValue ?? 0) / 100;
+
+  double get _total => _subtotalAfterDiscount + _taxAmount;
 
   @override
   Widget build(BuildContext context) {
@@ -157,19 +221,20 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
               label: const Text('Add line'),
             ),
             const SizedBox(height: 18),
-            TextFormField(
-              controller: _discount,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-              decoration: InputDecoration(
-                labelText: 'Discount (optional)',
-                prefixText: '$symbol ',
-                helperText: 'A flat amount off the subtotal - never a percentage',
-              ),
-              onChanged: (_) => setState(() {}),
+            _BillDiscountCard(
+              enabled: _billDiscountEnabled,
+              type: _billDiscountType,
+              controller: _billDiscountValue,
+              symbol: symbol,
+              onToggle: (v) => setState(() {
+                _billDiscountEnabled = v;
+                if (!v) _billDiscountValue.clear();
+              }),
+              onTypeChanged: (t) => setState(() => _billDiscountType = t),
+              onChanged: () => setState(() {}),
             ),
             const SizedBox(height: 18),
-            _GstReferenceCard(gstin: _gstin, taxAmount: _taxAmount),
+            _GstReferenceCard(gstin: _gstin, gstPercent: _gstPercent),
             const SizedBox(height: 18),
             TextFormField(
               controller: _note,
@@ -187,11 +252,25 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _TotalRow(label: 'Subtotal', value: Fmt.money(_subtotal, symbol)),
-                    if (_discountValue > 0)
+                    _TotalRow(
+                      label: 'Item subtotal',
+                      value: Fmt.money(_itemSubtotal, symbol),
+                    ),
+                    if (_billDiscount case final d?) ...[
                       _TotalRow(
-                        label: 'Discount',
-                        value: '- ${Fmt.money(_discountValue, symbol)}',
+                        label: 'Bill discount'
+                            '${d.type == DiscountType.percent ? ' (${_fmtPercent(d.value)}%)' : ''}',
+                        value: '- ${Fmt.money(d.amountOff(_itemSubtotal), symbol)}',
+                      ),
+                      _TotalRow(
+                        label: 'Subtotal after discount',
+                        value: Fmt.money(_subtotalAfterDiscount, symbol),
+                      ),
+                    ],
+                    if (_gstPercentValue case final g?)
+                      _TotalRow(
+                        label: 'GST (${_fmtPercent(g)}%)',
+                        value: '+ ${Fmt.money(_taxAmount, symbol)}',
                       ),
                     const Divider(height: 18),
                     _TotalRow(
@@ -303,7 +382,7 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
       );
       return;
     }
-    if (_lines.every((l) => l.amount <= 0)) {
+    if (_lines.every((l) => l.grossAmount <= 0)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Add at least one line item')),
       );
@@ -339,13 +418,14 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
     try {
       final lineItems = [
         for (final l in _lines)
-          if (l.amount > 0)
+          if (l.grossAmount > 0)
             BillLineItem(
               description: l.description.text.trim().isEmpty
                   ? 'Item'
                   : l.description.text.trim(),
               quantity: double.tryParse(l.quantity.text.trim()) ?? 1,
               rate: double.tryParse(l.rate.text.trim()) ?? 0,
+              discount: l.discount,
             ),
       ];
       final by = ref.read(actorProvider);
@@ -353,13 +433,19 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
             partyId: partyId,
             date: _date,
             lineItems: lineItems,
-            discount: _discountValue > 0 ? _discountValue : null,
+            discount: _billDiscount,
             gstin: _gstin.text.trim().isEmpty ? null : _gstin.text.trim(),
-            taxAmount: double.tryParse(_taxAmount.text.trim()),
+            gstPercent: _gstPercentValue,
             note: _note.text,
             createdBy: by,
           );
       if (mounted) Navigator.of(context).pop();
+    } on StateError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -411,6 +497,8 @@ class _LineItemCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -441,6 +529,7 @@ class _LineItemCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: TextFormField(
@@ -469,18 +558,93 @@ class _LineItemCard extends StatelessWidget {
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: Text(
-                      Fmt.money(row.amount, symbol),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontFamily: 'IBM Plex Mono',
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (row.discount != null)
+                          Text(
+                            Fmt.money(row.grossAmount, symbol),
+                            style: text.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              decoration: TextDecoration.lineThrough,
+                              fontFamily: 'IBM Plex Mono',
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        Text(
+                          Fmt.money(row.netAmount, symbol),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontFamily: 'IBM Plex Mono',
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            if (!row.discountEnabled)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () {
+                    row.discountEnabled = true;
+                    onChanged();
+                  },
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Add discount'),
+                ),
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  SegmentedButton<DiscountType>(
+                    segments: const [
+                      ButtonSegment(value: DiscountType.flat, label: Text('Flat')),
+                      ButtonSegment(value: DiscountType.percent, label: Text('%')),
+                    ],
+                    selected: {row.discountType},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (s) {
+                      row.discountType = s.first;
+                      onChanged();
+                    },
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      controller: row.discountValue,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                      ],
+                      decoration: InputDecoration(
+                        labelText: 'Discount',
+                        isDense: true,
+                        prefixText:
+                            row.discountType == DiscountType.flat ? '$symbol ' : null,
+                        suffixText:
+                            row.discountType == DiscountType.percent ? '%' : null,
+                      ),
+                      validator: (v) => _percentValidator(row.discountType, v),
+                      onChanged: (_) => onChanged(),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Remove discount',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      row.discountEnabled = false;
+                      row.discountValue.clear();
+                      onChanged();
+                    },
+                  ),
+                ],
+              ),
           ],
         ),
       ),
@@ -488,15 +652,101 @@ class _LineItemCard extends StatelessWidget {
   }
 }
 
+/// The bill-level discount - a second, separate discount from any per-line
+/// one, applied once to the sum of already item-discounted lines (see
+/// `Bill`'s class doc comment for the exact order). Deliberately its own
+/// card, visually distinct from both the line-item rows above and the GST
+/// card below, so which figure it acts on is never ambiguous.
+class _BillDiscountCard extends StatelessWidget {
+  const _BillDiscountCard({
+    required this.enabled,
+    required this.type,
+    required this.controller,
+    required this.symbol,
+    required this.onToggle,
+    required this.onTypeChanged,
+    required this.onChanged,
+  });
+
+  final bool enabled;
+  final DiscountType type;
+  final TextEditingController controller;
+  final String symbol;
+  final ValueChanged<bool> onToggle;
+  final ValueChanged<DiscountType> onTypeChanged;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.local_offer_outlined, size: 18, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Bill discount - off the line items\' total, optional',
+                  style: text.labelLarge?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Switch(value: enabled, onChanged: onToggle),
+            ],
+          ),
+          if (enabled) ...[
+            const SizedBox(height: 10),
+            SegmentedButton<DiscountType>(
+              segments: const [
+                ButtonSegment(value: DiscountType.flat, label: Text('Flat amount')),
+                ButtonSegment(value: DiscountType.percent, label: Text('Percentage')),
+              ],
+              selected: {type},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) => onTypeChanged(s.first),
+            ),
+            const SizedBox(height: 10),
+            TextFormField(
+              controller: controller,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+              decoration: InputDecoration(
+                labelText: 'Discount',
+                prefixText: type == DiscountType.flat ? '$symbol ' : null,
+                suffixText: type == DiscountType.percent ? '%' : null,
+              ),
+              validator: (v) => _percentValidator(type, v),
+              onChanged: (_) => onChanged(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// Visually separate on purpose - a different fill from the rest of the
-/// form - so it reads as "reference, not part of the money above" the
-/// instant it is seen, matching §2.3 of `docs/billing-requirements.md`: GST
-/// is recorded, never computed, and never folded into the total.
+/// form - so it reads as its own stage of the bill the instant it is seen.
+/// GSTIN stays a free reference string with no arithmetic of its own; the
+/// GST % below it is the one real input GST is calculated from, and that
+/// calculation now IS part of the total shown further down this screen.
 class _GstReferenceCard extends StatelessWidget {
-  const _GstReferenceCard({required this.gstin, required this.taxAmount});
+  const _GstReferenceCard({required this.gstin, required this.gstPercent});
 
   final TextEditingController gstin;
-  final TextEditingController taxAmount;
+  final TextEditingController gstPercent;
 
   @override
   Widget build(BuildContext context) {
@@ -518,7 +768,7 @@ class _GstReferenceCard extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'GST reference - optional, not included in the total',
+                  'GST - the rate below is calculated into the total',
                   style: text.labelLarge?.copyWith(
                     color: scheme.tertiary,
                     fontWeight: FontWeight.w700,
@@ -531,14 +781,22 @@ class _GstReferenceCard extends StatelessWidget {
           TextFormField(
             controller: gstin,
             textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(labelText: 'GSTIN (optional)'),
+            decoration: const InputDecoration(
+              labelText: 'GSTIN (optional)',
+              helperText: 'Reference only - not used in any calculation',
+            ),
           ),
           const SizedBox(height: 10),
           TextFormField(
-            controller: taxAmount,
+            controller: gstPercent,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-            decoration: const InputDecoration(labelText: 'Tax amount (optional)'),
+            decoration: const InputDecoration(
+              labelText: 'GST % (optional)',
+              suffixText: '%',
+              helperText: 'Applied to the subtotal after the bill discount',
+            ),
+            validator: (v) => _percentValidator(DiscountType.percent, v),
           ),
         ],
       ),

@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import '../../core/attendance_cycle.dart';
+import '../../core/discount.dart';
 import '../../core/enums.dart';
 import '../../core/roles.dart';
 import '../../models/app_user.dart';
@@ -367,9 +368,9 @@ SeedBundle buildSeed({DateTime? today}) {
     LedgerPartyType partyType,
     DateTime date,
     List<BillLineItem> lineItems, {
-    double? discount,
+    Discount? discount,
     String? gstin,
-    double? taxAmount,
+    double? gstPercent,
     String? note,
     String createdBy = 'Owner',
     bool voided = false,
@@ -388,7 +389,7 @@ SeedBundle buildSeed({DateTime? today}) {
       lineItems: lineItems,
       discount: discount,
       gstin: gstin,
-      taxAmount: taxAmount,
+      gstPercent: gstPercent,
       note: note,
       createdAt: posted,
       createdBy: createdBy,
@@ -434,6 +435,9 @@ SeedBundle buildSeed({DateTime? today}) {
   addEntry('sp_1', LedgerEntryType.payment, 10000, daysAgo(9),
       partyType: supplierType, note: 'NEFT', paymentMode: PaymentMode.bank);
 
+  // A real GST rate, not a reference figure: 18% on the post-discount
+  // subtotal of 30,000 is 5,400, so the posted total (35,400) is visibly
+  // different from the pre-tax item subtotal (31,000) on screen.
   addBill(
     'sp_2',
     supplierType,
@@ -441,9 +445,9 @@ SeedBundle buildSeed({DateTime? today}) {
     const [
       BillLineItem(description: 'TMT steel bars, 12mm', quantity: 500, rate: 62),
     ],
-    discount: 1000,
+    discount: const Discount(type: DiscountType.flat, value: 1000),
     gstin: '07AAAAA0000A1Z5',
-    taxAmount: 5400,
+    gstPercent: 18,
     note: 'Invoice 982',
   );
   addEntry('sp_2', LedgerEntryType.payment, 15000, daysAgo(10),
@@ -473,18 +477,31 @@ SeedBundle buildSeed({DateTime? today}) {
   // so the void history is visible without posting one by hand.
   const customerType = LedgerPartyType.customer;
 
+  // An item-level discount: this one line is reduced on its own, separately
+  // from any bill-level discount (there is none here) - the "that one item,
+  // reduced" case `BillLineItem.discount`'s doc comment describes.
   addBill(
     'cust_1',
     customerType,
     daysAgo(15),
-    const [BillLineItem(description: 'Labour charges - October', quantity: 1, rate: 25000)],
-    note: 'Site labour for the month',
+    const [
+      BillLineItem(
+        description: 'Labour charges - October',
+        quantity: 1,
+        rate: 25000,
+        discount: Discount(type: DiscountType.flat, value: 500),
+      ),
+    ],
+    note: 'Site labour for the month, less an early-payment discount',
   );
   addEntry('cust_1', LedgerEntryType.payment, 15000, daysAgo(5),
       partyType: customerType,
       note: 'Part payment',
       paymentMode: PaymentMode.upi);
 
+  // A bill-level PERCENTAGE discount (5% of the 97,000 item subtotal =
+  // 4,850 off), to exercise the discount type the old flat-only field could
+  // never express.
   addBill(
     'cust_2',
     customerType,
@@ -493,7 +510,7 @@ SeedBundle buildSeed({DateTime? today}) {
       BillLineItem(description: 'Modular kitchen install', quantity: 1, rate: 85000),
       BillLineItem(description: 'Hardware fittings', quantity: 1, rate: 12000),
     ],
-    discount: 2000,
+    discount: const Discount(type: DiscountType.percent, value: 5),
     note: 'Kitchen - Phase 1',
   );
   // A bill raised twice by mistake, then voided - the void UI and history
@@ -512,14 +529,17 @@ SeedBundle buildSeed({DateTime? today}) {
       note: 'Advance against the kitchen job',
       paymentMode: PaymentMode.bank);
 
+  // A second real GST rate: 18% on the post-discount subtotal of 80,000 is
+  // 14,400, posting a total (94,400) that visibly includes tax rather than
+  // just carrying it as an unverified reference number.
   addBill(
     'cust_3',
     customerType,
     daysAgo(12),
     const [BillLineItem(description: 'Steel almirahs, 2-door', quantity: 10, rate: 8200)],
-    discount: 2000,
+    discount: const Discount(type: DiscountType.flat, value: 2000),
     gstin: '29AAAAA0000A1Z5',
-    taxAmount: 14400,
+    gstPercent: 18,
     note: 'Invoice for the office fit-out',
   );
   addEntry('cust_3', LedgerEntryType.payment, 40000, daysAgo(4),

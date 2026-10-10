@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/discount.dart';
+import '../../core/enums.dart';
 import '../../models/bill.dart';
 import '../../providers/bill_providers.dart';
 import '../../providers/ledger_providers.dart';
@@ -10,8 +12,10 @@ import '../common/formatters.dart';
 import '../common/state_views.dart';
 import 'void_dialog.dart';
 
-/// One bill, in full: every line item, the discount, the GST reference card,
-/// and - admin only - the action to void it.
+/// One bill, in full: every line item (with its own discount, if it has
+/// one), the bill-level discount, the GST that was actually calculated into
+/// the total, the item-subtotal -> discount -> tax -> total breakdown behind
+/// that total, and - admin only - the action to void it.
 class BillDetailScreen extends ConsumerWidget {
   const BillDetailScreen({required this.billId, super.key});
 
@@ -148,26 +152,57 @@ class _BillBody extends ConsumerWidget {
                               style: text.bodySmall
                                   ?.copyWith(color: scheme.onSurfaceVariant),
                             ),
+                            if (line.discount != null)
+                              Text(
+                                'Discount: ${_discountLabel(line.discount!, symbol)} '
+                                '(- ${Fmt.money(line.grossAmount - line.netAmount, symbol)})',
+                                style: text.bodySmall
+                                    ?.copyWith(color: scheme.error),
+                              ),
                           ],
                         ),
                       ),
-                      Text(
-                        Fmt.money(line.amount, symbol),
-                        style: text.bodyLarge?.copyWith(
-                          fontFamily: 'IBM Plex Mono',
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (line.discount != null)
+                            Text(
+                              Fmt.money(line.grossAmount, symbol),
+                              style: text.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                decoration: TextDecoration.lineThrough,
+                                fontFamily: 'IBM Plex Mono',
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          Text(
+                            Fmt.money(line.netAmount, symbol),
+                            style: text.bodyLarge?.copyWith(
+                              fontFamily: 'IBM Plex Mono',
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
               const Divider(height: 20),
-              SummaryRow(label: 'Subtotal', value: Fmt.money(bill.subtotal, symbol)),
-              if (bill.discount != null && bill.discount! > 0)
+              SummaryRow(
+                label: 'Item subtotal',
+                value: Fmt.money(bill.itemSubtotal, symbol),
+              ),
+              if (bill.discount != null)
                 SummaryRow(
-                  label: 'Discount',
-                  value: '- ${Fmt.money(bill.discount!, symbol)}',
+                  label: 'Bill discount '
+                      '(${_discountLabel(bill.discount!, symbol)})',
+                  value: '- ${Fmt.money(bill.discount!.amountOff(bill.itemSubtotal), symbol)}',
                   valueColor: scheme.error,
+                ),
+              if (bill.gstPercent != null)
+                SummaryRow(
+                  label: 'GST (${_fmtPercent(bill.gstPercent!)}%)',
+                  value: '+ ${Fmt.money(bill.taxAmount, symbol)}',
                 ),
               const Divider(height: 20),
               SummaryRow(
@@ -178,23 +213,12 @@ class _BillBody extends ConsumerWidget {
             ],
           ),
         ),
-        if (bill.gstin != null || bill.taxAmount != null) ...[
+        if (bill.gstin != null) ...[
           const SizedBox(height: 14),
           SectionCard(
-            title: 'GST reference',
-            subtitle: 'Reference only - not included in the total above',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (bill.gstin != null)
-                  SummaryRow(label: 'GSTIN', value: bill.gstin!),
-                if (bill.taxAmount != null)
-                  SummaryRow(
-                    label: 'Tax amount',
-                    value: Fmt.money(bill.taxAmount!, symbol),
-                  ),
-              ],
-            ),
+            title: 'GSTIN',
+            subtitle: 'Reference only - not used in any calculation',
+            child: SummaryRow(label: 'GSTIN', value: bill.gstin!),
           ),
         ],
         if (bill.note != null && bill.note!.isNotEmpty) ...[
@@ -211,3 +235,15 @@ class _BillBody extends ConsumerWidget {
     );
   }
 }
+
+/// `-500` for a flat discount, `-5%` for a percentage one - the same short
+/// form used next to a line's or the bill's own discount, so the kind of
+/// discount is legible at a glance rather than only its rupee effect.
+String _discountLabel(Discount discount, String symbol) => switch (discount.type) {
+      DiscountType.flat => Fmt.money(discount.value, symbol),
+      DiscountType.percent => '${_fmtPercent(discount.value)}%',
+    };
+
+/// `18` for a whole rate, `18.5` for a fractional one - no trailing zero.
+String _fmtPercent(double value) =>
+    value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(1);

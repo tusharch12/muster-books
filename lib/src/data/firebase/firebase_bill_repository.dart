@@ -103,19 +103,37 @@ class FirebaseBillRepository implements BillRepository {
         lineItems: bill.lineItems,
         discount: bill.discount,
         gstin: bill.gstin,
-        taxAmount: bill.taxAmount,
+        gstPercent: bill.gstPercent,
         note: bill.note,
         createdBy: bill.createdBy,
       );
 
       // See the identical guard and its reasoning in
-      // FakeBillRepository.createBill (fake_repositories.dart) - a
-      // discount larger than the subtotal makes `total` negative, which
-      // would invert the ledger direction if posted verbatim.
+      // FakeBillRepository.createBill (fake_repositories.dart) - checked
+      // line-by-line first, then at the bill level, so the thrown message
+      // can say *which* discount - an item's or the bill's - is the one
+      // that is too large, rather than only reporting the end result.
+      for (final line in created.lineItems) {
+        if (line.netAmount < 0) {
+          throw StateError(
+            'Line "${line.description}"\'s own discount '
+            '(₹${line.discount?.amountOff(line.grossAmount)}) exceeds that '
+            'line\'s amount (₹${line.grossAmount}). Reduce this line\'s '
+            'discount before posting.',
+          );
+        }
+      }
+      if (created.subtotalAfterDiscount < 0) {
+        throw StateError(
+          'The bill discount (₹${created.discount?.amountOff(created.itemSubtotal)}) '
+          'exceeds the item subtotal (₹${created.itemSubtotal}). Reduce the '
+          'bill discount before posting.',
+        );
+      }
       if (created.total < 0) {
         throw StateError(
-          'Discount (₹${created.discount}) exceeds the bill subtotal '
-          '(₹${created.subtotal}). Reduce the discount before posting.',
+          'This bill\'s total (₹${created.total}) is negative. Reduce the '
+          'discount or GST before posting.',
         );
       }
 

@@ -3,6 +3,7 @@
 // `docs/billing-requirements.md`. Builds a bare, deterministic store rather
 // than the full demo seed, so each test starts from a known, minimal state.
 
+import 'package:flutter_app/src/core/discount.dart';
 import 'package:flutter_app/src/core/enums.dart';
 import 'package:flutter_app/src/data/fakes/fake_repositories.dart';
 import 'package:flutter_app/src/data/fakes/fake_store.dart';
@@ -53,7 +54,7 @@ void main() {
             BillLineItem(description: 'Labour', quantity: 2, rate: 1500),
             BillLineItem(description: 'Materials', quantity: 1, rate: 4000),
           ],
-          discount: 500,
+          discount: const Discount(type: DiscountType.flat, value: 500),
         ),
       );
 
@@ -349,7 +350,7 @@ void main() {
             lineItems: const [
               BillLineItem(description: 'Labour', quantity: 1, rate: 100),
             ],
-            discount: 500,
+            discount: const Discount(type: DiscountType.flat, value: 500),
           ),
         ),
         throwsStateError,
@@ -381,7 +382,7 @@ void main() {
           lineItems: const [
             BillLineItem(description: 'Labour', quantity: 1, rate: 100),
           ],
-          discount: 100,
+          discount: const Discount(type: DiscountType.flat, value: 100),
         ),
       );
 
