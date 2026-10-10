@@ -101,6 +101,13 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Dev and prod share this one free-tier database; everything below nests
+    // under /env/{envId} so the two never see each other's data. The app
+    // picks envId at build time (see environment.dart) - rules trust
+    // whatever the client addresses here the same way they already trust a
+    // client-supplied bizId path segment.
+    match /env/{envId} {
+
     // ---- helpers ------------------------------------------------------------
 
     function isSignedIn() {
@@ -123,7 +130,7 @@ service cloud.firestore {
     // roles, and it is unavoidable: there is no other way to learn a caller's
     // bizId or role without trusting a client-supplied claim.
     function callerDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return get(/databases/$(database)/documents/env/$(envId)/users/$(request.auth.uid)).data;
     }
 
     // True if the signed-in user's own membership doc says they belong to
@@ -132,7 +139,7 @@ service cloud.firestore {
     // a direct uid comparison.
     function isMember(bizId) {
       return isSignedIn()
-          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && exists(/databases/$(database)/documents/env/$(envId)/users/$(request.auth.uid))
           && callerDoc().bizId == bizId;
     }
 
@@ -211,7 +218,7 @@ service cloud.firestore {
         (request.auth.uid == uid
          && request.resource.data.bizId == request.auth.uid
          && request.resource.data.role == 'admin'
-         && !exists(/databases/$(database)/documents/businesses/$(request.auth.uid)))
+         && !exists(/databases/$(database)/documents/env/$(envId)/businesses/$(request.auth.uid)))
         ||
         // Case B - an existing admin adding a member via addUser. The Dart
         // layer documents that addUser mints the new credential through a
@@ -273,7 +280,7 @@ service cloud.firestore {
         // takes over, same reasoning as the /businesses/{bizId} create rule).
         allow create: if isAdmin(bizId)
                       || (isOwner(bizId)
-                          && !exists(/databases/$(database)/documents/businesses/$(bizId)));
+                          && !exists(/databases/$(database)/documents/env/$(envId)/businesses/$(bizId)));
         allow update: if isAdmin(bizId);
         allow delete: if false;
       }
@@ -377,6 +384,7 @@ service cloud.firestore {
         // A locked cycle is the record of a payout; it is never removed.
         allow delete: if isAdmin(bizId) && !isLockedPayroll();
       }
+    }
     }
   }
 }

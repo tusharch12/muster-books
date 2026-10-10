@@ -127,20 +127,44 @@ await FirebaseAuth.instance.useAuthEmulator('localhost', 9099);
 
 Use `10.0.2.2` instead of `localhost` on the Android emulator.
 
+## Dev and prod share one database
+
+Firestore only allows a second (named) database on the paid Blaze plan.
+Rather than pay for that, dev and prod are kept apart by nesting everything
+under `/env/{envId}/` - two more documents, `env/dev` and `env/prod`, inside
+the one free default database. `firestore.rules` enforces the split (every
+path and lookup is scoped to `envId`); nothing in one env can read or write
+the other.
+
+`envId` comes from `lib/src/data/firebase/environment.dart`, set at
+build/run time:
+
+```bash
+flutter run --dart-define=ENV=dev     # or ENV=prod
+```
+
+Forgetting the flag defaults to `dev`, so a stray debug run can never write
+into real business data. `env/dev` and `env/prod` are not created ahead of
+time - they appear the first time something is written in that environment
+(e.g. the first `signUpFirstAdmin`). To see them in the console immediately
+instead, Firestore Database → **Start collection** → id `env` → add a
+document with id `dev`, then another with id `prod` (any single field is
+fine, it's never read).
+
 ## Schema reference
 
 ```
-/businesses/{bizId}                                     name, ownerUid, createdAt
-/businesses/{bizId}/settings/config                     BusinessSettings
-/businesses/{bizId}/workers/{workerId}                  Worker
-/businesses/{bizId}/workers/{workerId}/wages/{wageId}   Wage         (append-only)
-/businesses/{bizId}/attendance/{workerId}_{yyyyMMdd}    AttendanceEntry
-/businesses/{bizId}/attendance_log/{autoId}             AttendanceLog (append-only)
-/businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
-/businesses/{bizId}/ledgers/{partyId}                   LedgerParty
-/businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
-/businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
-/businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
+/env/{envId}/businesses/{bizId}                                     name, ownerUid, createdAt
+/env/{envId}/businesses/{bizId}/settings/config                     BusinessSettings
+/env/{envId}/businesses/{bizId}/workers/{workerId}                  Worker
+/env/{envId}/businesses/{bizId}/workers/{workerId}/wages/{wageId}   Wage         (append-only)
+/env/{envId}/businesses/{bizId}/attendance/{workerId}_{yyyyMMdd}    AttendanceEntry
+/env/{envId}/businesses/{bizId}/attendance_log/{autoId}             AttendanceLog (append-only)
+/env/{envId}/businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
+/env/{envId}/businesses/{bizId}/ledgers/{partyId}                   LedgerParty
+/env/{envId}/businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
+/env/{envId}/businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
+/env/{envId}/businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
 ```
 
 `payroll_audit` is an addition to the original schema: `unlock()` is an audited

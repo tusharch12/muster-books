@@ -1,25 +1,28 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'environment.dart';
+
 /// Every Firestore path the app uses, in one place.
 ///
-/// The whole schema is nested under a single `/businesses/{bizId}` document,
-/// with one deliberate exception: see [users] below.
+/// Everything is nested under `/env/{envId}` first - see [environmentId] -
+/// then under a single `/businesses/{bizId}` document, with one deliberate
+/// exception: see [users] below.
 ///
 /// ```
-/// /users/{uid}                                            AppUser - bizId, email, name, role
-/// /businesses/{bizId}                                     name, ownerUid, createdAt
-/// /businesses/{bizId}/settings/config                     BusinessSettings
-/// /businesses/{bizId}/workers/{workerId}                  Worker
-/// /businesses/{bizId}/workers/{workerId}/wages/{wageId}   Wage        (append-only)
-/// /businesses/{bizId}/attendance/{workerId}_{yyyyMMdd}    AttendanceEntry
-/// /businesses/{bizId}/attendance_log/{autoId}             AttendanceLog (append-only)
-/// /businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
-/// /businesses/{bizId}/ledgers/{partyId}                   LedgerParty
-/// /businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
-/// /businesses/{bizId}/bills/{billId}                      Bill
-/// /businesses/{bizId}/counters/billNumber                 {value: int} - next bill number
-/// /businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
-/// /businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
+/// /env/{envId}/users/{uid}                                            AppUser - bizId, email, name, role
+/// /env/{envId}/businesses/{bizId}                                     name, ownerUid, createdAt
+/// /env/{envId}/businesses/{bizId}/settings/config                     BusinessSettings
+/// /env/{envId}/businesses/{bizId}/workers/{workerId}                  Worker
+/// /env/{envId}/businesses/{bizId}/workers/{workerId}/wages/{wageId}   Wage        (append-only)
+/// /env/{envId}/businesses/{bizId}/attendance/{workerId}_{yyyyMMdd}    AttendanceEntry
+/// /env/{envId}/businesses/{bizId}/attendance_log/{autoId}             AttendanceLog (append-only)
+/// /env/{envId}/businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
+/// /env/{envId}/businesses/{bizId}/ledgers/{partyId}                   LedgerParty
+/// /env/{envId}/businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
+/// /env/{envId}/businesses/{bizId}/bills/{billId}                      Bill
+/// /env/{envId}/businesses/{bizId}/counters/billNumber                 {value: int} - next bill number
+/// /env/{envId}/businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
+/// /env/{envId}/businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
 /// ```
 ///
 /// **On `bills` and the `billNumber` counter:** a bill's backing
@@ -31,10 +34,12 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 /// pair by `.doc(id)` alone, with no query - and a transaction's `get()` can
 /// only address a document reference, never run a query.
 class FirestoreRefs {
-  FirestoreRefs(this.bizId, {FirebaseFirestore? firestore})
-      : db = firestore ?? FirebaseFirestore.instance;
+  FirestoreRefs(this.bizId, {FirebaseFirestore? firestore, String? envId})
+      : db = firestore ?? FirebaseFirestore.instance,
+        envId = envId ?? environmentId;
 
   /// Collection names, so a typo cannot drift between repository and rules.
+  static const String envCollection = 'env';
   static const String usersCollection = 'users';
   static const String businessesCollection = 'businesses';
   static const String settingsCollection = 'settings';
@@ -54,8 +59,19 @@ class FirestoreRefs {
 
   final String bizId;
   final FirebaseFirestore db;
+  final String envId;
 
-  /// `/users/{uid}` - deliberately **not** nested under `/businesses/{bizId}`.
+  /// `/env/{envId}` - the root every other path nests under, so a `dev` and
+  /// a `prod` build write to disjoint subtrees of the one free-tier database
+  /// instead of needing a second (billed) database.
+  static DocumentReference<Map<String, dynamic>> envRoot(
+    FirebaseFirestore db,
+    String envId,
+  ) =>
+      db.collection(envCollection).doc(envId);
+
+  /// `/env/{envId}/users/{uid}` - deliberately **not** nested under
+  /// `/businesses/{bizId}`.
   ///
   /// Every other collection is reached by a document a client already knows
   /// how to address, because `bizId` is already in hand by the time anything
@@ -63,16 +79,17 @@ class FirestoreRefs {
   /// exists is a bare uid, and this collection is how it is turned into a
   /// `bizId` and a role (see `AppUser`'s class comment and
   /// `FirebaseSessionRepository`). Nesting it under a business that is not
-  /// yet known would be circular, so it lives at the top level instead and is
+  /// yet known would be circular, so it lives at the env root instead and is
   /// addressed with a static method rather than an instance getter - callers
   /// before sign-in have an [FirebaseFirestore], not yet a [FirestoreRefs].
   static CollectionReference<Map<String, dynamic>> users(
-    FirebaseFirestore db,
-  ) =>
-      db.collection(usersCollection);
+    FirebaseFirestore db, {
+    String envId = environmentId,
+  }) =>
+      envRoot(db, envId).collection(usersCollection);
 
   DocumentReference<Map<String, dynamic>> get business =>
-      db.collection(businessesCollection).doc(bizId);
+      envRoot(db, envId).collection(businessesCollection).doc(bizId);
 
   DocumentReference<Map<String, dynamic>> get settings =>
       business.collection(settingsCollection).doc(settingsDocId);

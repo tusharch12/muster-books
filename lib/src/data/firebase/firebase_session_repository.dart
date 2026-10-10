@@ -6,6 +6,7 @@ import '../../models/app_user.dart';
 import '../../models/business_settings.dart';
 import '../../repositories/repositories.dart';
 import '../auth_exceptions.dart';
+import 'environment.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
 
@@ -23,12 +24,16 @@ import 'firestore_refs.dart';
 /// its creator - it simply stops being a rule enforced for every account and
 /// becomes a value stored once, on the first one.
 class FirebaseSessionRepository implements SessionRepository {
-  FirebaseSessionRepository({FirebaseAuth? auth, FirebaseFirestore? firestore})
-      : _auth = auth ?? FirebaseAuth.instance,
+  FirebaseSessionRepository({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    this.envId = environmentId,
+  })  : _auth = auth ?? FirebaseAuth.instance,
         _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
+  final String envId;
 
   /// Reactive to **both** who is signed in and that uid's own `/users/{uid}`
   /// document - not just a one-off read at sign-in. Two things fall out of
@@ -45,7 +50,7 @@ class FirebaseSessionRepository implements SessionRepository {
   @override
   Stream<Session?> watchSession() => _auth.authStateChanges().asyncExpand((user) {
         if (user == null) return Stream.value(null);
-        return FirestoreRefs.users(_db).doc(user.uid).snapshots().map((snap) {
+        return FirestoreRefs.users(_db, envId: envId).doc(user.uid).snapshots().map((snap) {
           if (!snap.exists) return null;
           final appUser = AppUser.fromMap(snap.id, dataOf(snap));
           return Session(
@@ -86,7 +91,7 @@ class FirebaseSessionRepository implements SessionRepository {
     // The new admin's own uid, per this class's comment - the one place
     // `bizId` is still derived rather than read back.
     final bizId = user.uid;
-    final refs = FirestoreRefs(bizId, firestore: _db);
+    final refs = FirestoreRefs(bizId, firestore: _db, envId: envId);
     final displayName = trimmedName.isEmpty ? normalizedEmail : trimmedName;
     final appUser = AppUser(
       id: user.uid,
@@ -102,7 +107,7 @@ class FirebaseSessionRepository implements SessionRepository {
     // `checkKeepsAnAdmin` exists to prevent.
     final batch = _db.batch();
     batch.set(
-      FirestoreRefs.users(_db).doc(user.uid),
+      FirestoreRefs.users(_db, envId: envId).doc(user.uid),
       toFirestore({...appUser.toMap(), 'createdAt': serverNow(), 'updatedAt': serverNow()}),
     );
     batch.set(
@@ -144,7 +149,7 @@ class FirebaseSessionRepository implements SessionRepository {
       throw const InvalidCredentialsException();
     }
 
-    final doc = await getTolerant(FirestoreRefs.users(_db).doc(user.uid));
+    final doc = await getTolerant(FirestoreRefs.users(_db, envId: envId).doc(user.uid));
     if (!doc.exists) {
       // See the class comment on `UserRepository.removeUser`: a credential
       // that outlives its membership must resolve to signed out, not to a

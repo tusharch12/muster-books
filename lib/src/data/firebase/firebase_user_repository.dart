@@ -57,8 +57,9 @@ class FirebaseUserRepository implements UserRepository {
   String get bizId => _refs.bizId;
   FirebaseFirestore get _db => _refs.db;
 
-  Query<Map<String, dynamic>> get _query =>
-      FirestoreRefs.users(_db).where('bizId', isEqualTo: bizId).orderBy('name');
+  Query<Map<String, dynamic>> get _query => FirestoreRefs.users(_db, envId: _refs.envId)
+      .where('bizId', isEqualTo: bizId)
+      .orderBy('name');
 
   List<AppUser> _toUsers(QuerySnapshot<Map<String, dynamic>> snap) =>
       snap.docs.map((d) => AppUser.fromMap(d.id, d.data())).toList(growable: false);
@@ -109,7 +110,7 @@ class FirebaseUserRepository implements UserRepository {
       );
       // Written through the primary, admin-authenticated Firestore instance -
       // see the class comment above for why that matters.
-      await FirestoreRefs.users(_db).doc(uid).set(
+      await FirestoreRefs.users(_db, envId: _refs.envId).doc(uid).set(
             toFirestore({
               ...appUser.toMap(),
               'createdAt': serverNow(),
@@ -139,7 +140,7 @@ class FirebaseUserRepository implements UserRepository {
     // actually close the gap.
     final users = await getUsers();
     checkKeepsAnAdmin(users, ProposedUserChange.roleChange(uid, role));
-    await FirestoreRefs.users(_db).doc(uid).set(
+    await FirestoreRefs.users(_db, envId: _refs.envId).doc(uid).set(
           toFirestore({'role': role.code, 'updatedAt': serverNow()}),
           SetOptions(merge: true),
         );
@@ -155,7 +156,7 @@ class FirebaseUserRepository implements UserRepository {
     // afterwards - `FirebaseSessionRepository.watchSession` and `.signIn`
     // both treat that as signed out, never as reduced-rights access. See the
     // "membership is the permission" note on `AppUser`.
-    await FirestoreRefs.users(_db).doc(uid).delete();
+    await FirestoreRefs.users(_db, envId: _refs.envId).doc(uid).delete();
   }
 
   Exception _mapCreateError(FirebaseAuthException e) {

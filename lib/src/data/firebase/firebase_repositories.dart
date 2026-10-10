@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 
 import '../../../firebase_options.dart';
 import '../../repositories/repositories.dart';
+import 'environment.dart';
 import 'firebase_attendance_repository.dart';
 import 'firebase_bill_repository.dart';
 import 'firebase_holiday_repository.dart';
@@ -52,8 +53,9 @@ class FirebaseRepositories {
     String bizId, {
     FirebaseFirestore? firestore,
     FirebaseAuth? auth,
+    String envId = environmentId,
   }) {
-    final refs = FirestoreRefs(bizId, firestore: firestore);
+    final refs = FirestoreRefs(bizId, firestore: firestore, envId: envId);
     return FirebaseRepositories._(
       bizId: bizId,
       refs: refs,
@@ -134,5 +136,6 @@ class FirebaseRepositories {
 SessionRepository firebaseSession({
   FirebaseAuth? auth,
   FirebaseFirestore? firestore,
+  String envId = environmentId,
 }) =>
-    FirebaseSessionRepository(auth: auth, firestore: firestore);
+    FirebaseSessionRepository(auth: auth, firestore: firestore, envId: envId);
