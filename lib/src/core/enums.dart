@@ -288,6 +288,31 @@ enum PaymentMode {
       PaymentMode.values.firstWhere((m) => m.code == code);
 }
 
+/// How a discount figure is read - a flat rupee amount, or a percentage of
+/// whatever it is applied against.
+///
+/// Shared by `BillLineItem.discount` and `Bill.discount` (see
+/// `lib/src/core/discount.dart`'s `Discount` class, which pairs this with
+/// the numeric value). Both levels get both forms on the owner's explicit
+/// instruction superseding the original locked decision in §2.2 of
+/// `docs/billing-requirements.md`, which had ruled percentage out
+/// everywhere specifically to avoid a tax-consequence ambiguity - that
+/// ambiguity is now closed a different way: GST is computed from
+/// `subtotalAfterDiscount` (see `Bill`'s class doc comment), so a
+/// percentage discount no longer leaves tax to be guessed at.
+enum DiscountType {
+  flat('flat', 'Flat amount'),
+  percent('percent', 'Percentage');
+
+  const DiscountType(this.code, this.label);
+
+  final String code;
+  final String label;
+
+  static DiscountType fromCode(String code) =>
+      DiscountType.values.firstWhere((t) => t.code == code);
+}
+
 /// How the per-day value of a monthly salary is derived.
 enum SalaryDivisor {
   calendar('calendar', 'Calendar days in month'),

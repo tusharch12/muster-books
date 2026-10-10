@@ -1,35 +1,102 @@
+import '../core/discount.dart';
 import 'bill_line_item.dart';
 import 'converters.dart';
 
 /// A bill posted on a [LedgerParty] account - a sales invoice when the party
 /// is a [LedgerPartyType.customer], a recorded purchase bill when the party
 /// is a [LedgerPartyType.supplier]. One model for both, symmetrically: the
-/// owner confirmed GST reference fields and line items are wanted on either
-/// direction of billing, and the only thing that differs between "I billed
-/// them" and "they billed me" is which party the [partyId] points at - see
+/// owner confirmed GST fields and line items are wanted on either direction
+/// of billing, and the only thing that differs between "I billed them" and
+/// "they billed me" is which party the [partyId] points at - see
 /// [LedgerEntryType.forParty]'s doc comment for why that distinction lives on
 /// the party, not on a second bill type.
 ///
-/// **GST is reference-only.** [gstin] and [taxAmount] exist so a bill can
-/// record what was printed on a paper invoice or quoted by a supplier, for
-/// lookup later. Nothing in this model or anywhere near it computes tax:
-/// no CGST/SGST/IGST split, no HSN/SAC codes, no rate engine, no rounding
-/// rule. If this app is ever used to issue a legal GST tax invoice, that is a
-/// different and larger piece of work - see section 2.10 of
-/// `docs/billing-discussion.md` for exactly how large.
+/// **GST is now a real calculation, not a reference figure.** This
+/// supersedes §2.3 of `docs/billing-requirements.md`, which had locked
+/// `taxAmount` as a typed-in number with no arithmetic behind it. The owner
+/// reopened that decision: [gstPercent] is now the one real INPUT (e.g.
+/// `18.0`), and [taxAmount] is DERIVED from it - never stored, never typed
+/// in directly, and always in agreement with the bill it describes, which a
+/// reference figure could never promise. [gstin] is unchanged: still a free
+/// reference string, still unvalidated, still carrying no arithmetic of its
+/// own.
+///
+/// **The computation order below is locked, not a convenience default.**
+/// Item-discount-then-bill-discount-then-tax is one reading among several
+/// equally plausible ones (discount the raw total then tax; tax then
+/// discount; discount only at the bill level and ignore item discounts
+/// entirely) and every one of those alternatives gives a different final
+/// number for the same inputs. This is the one actually implemented, by
+/// [grossSubtotal], [itemSubtotal], [subtotalAfterDiscount], [taxAmount]
+/// and [total] below, in exactly this order:
+///
+/// ```
+/// For each line item:
+///   lineGross = quantity * rate                          (BillLineItem.grossAmount)
+///   lineNet   = lineGross - line's own discount, if any  (BillLineItem.netAmount)
+///
+/// itemSubtotal          = sum of every line's lineNet
+/// subtotalAfterDiscount = itemSubtotal - this bill's own discount, if any
+/// taxAmount             = subtotalAfterDiscount * (gstPercent ?? 0) / 100
+/// total                 = subtotalAfterDiscount + taxAmount
+/// ```
+///
+/// Two things fall out of that order and are easy to get backwards:
+///
+///  * **The bill-level [discount] is taken off [itemSubtotal] (the sum of
+///    already-item-discounted lines), never off [grossSubtotal] (the raw,
+///    pre-item-discount sum).** An item discount means "this specific thing
+///    costs less"; a bill discount means "take more off the whole deal
+///    besides that." Applying the bill discount against [grossSubtotal]
+///    instead would silently re-discount whatever the item discounts
+///    already removed - the one reading of "stacking two discounts" that
+///    double-counts.
+///  * **Tax is calculated on [subtotalAfterDiscount] and is ADDED into
+///    [total].** This is the owner's explicit instruction superseding the
+///    old "GST never folds into the commercial total" rule in §2.3 - a
+///    bill's [total] must now be what the party actually owes including
+///    tax, because the ledger entry this bill posts (see below) carries
+///    [total] verbatim and nothing downstream of it recomputes tax a
+///    second time.
+///
+/// **A discount can now be flat or percentage, at both levels.** See
+/// [Discount]/[DiscountType]. This supersedes §2.2 of
+/// `docs/billing-requirements.md`, which had ruled percentage out
+/// specifically because an invoice-level percentage discount could
+/// silently go wrong against a tax figure this model computed no part of.
+/// That risk is closed differently now: tax is computed from
+/// [subtotalAfterDiscount], so a percentage discount flows into the tax
+/// calculation correctly by construction, rather than being avoided.
 ///
 /// **A bill posts exactly one [LedgerEntry]**, of type
 /// `LedgerEntryType.bill`, linked back by `refType == 'bill'` and
 /// `refId == bill.id`. That entry's `amount` must equal this bill's [total]
-/// - the post-discount figure - because the ledger only ever needs to know
-/// what the account was charged, not how that figure was built up from lines.
-/// Posting the bill document and its ledger entry is one atomic unit (a
-/// Firestore repository concern, not this model's); so is voiding one, which
-/// must void both the [Bill] and its linked [LedgerEntry] together, in the
-/// same transaction - a bill that reads as voided while its entry still
-/// counts toward the party's [LedgerParty.balance] is exactly the drift this
-/// app has been careful to avoid everywhere else (see [LedgerEntry.isVoided]
-/// and [LedgerParty.balance]'s doc comments).
+/// - the fully-discounted, tax-inclusive figure - because the ledger only
+/// ever needs to know what the account was charged, not how that figure was
+/// built up from lines. Posting the bill document and its ledger entry is
+/// one atomic unit (a Firestore repository concern, not this model's); so
+/// is voiding one, which must void both the [Bill] and its linked
+/// [LedgerEntry] together, in the same transaction - a bill that reads as
+/// voided while its entry still counts toward the party's
+/// [LedgerParty.balance] is exactly the drift this app has been careful to
+/// avoid everywhere else (see [LedgerEntry.isVoided] and
+/// [LedgerParty.balance]'s doc comments).
+///
+/// **The negative-total guard's job got bigger, not different.** A
+/// previous QA pass found that an over-sized discount could drive [total]
+/// negative, inverting the ledger direction if posted verbatim; the fix
+/// rejects that at the repository layer (`FakeBillRepository.createBill`,
+/// `FirebaseBillRepository.createBill`), not here. That guard still has
+/// what it needs: [subtotalAfterDiscount] is the figure to check for "this
+/// bill's own discount exceeds what it is applied against" (it mirrors
+/// [total] whenever [gstPercent] is null, and stays meaningful even when
+/// it is not, since tax is computed from it and so can only make a
+/// negative figure more negative, never mask it), and each line's
+/// [BillLineItem.netAmount] is now the equivalent check at the item level.
+/// A repository that only checks `total < 0` after this change will still
+/// catch the end result, but will not be able to say *which* discount -
+/// an item's or the bill's - caused it; see this class's final report for
+/// the exact recommendation.
 class Bill {
   const Bill({
     required this.id,
@@ -39,7 +106,7 @@ class Bill {
     required this.lineItems,
     this.discount,
     this.gstin,
-    this.taxAmount,
+    this.gstPercent,
     this.note,
     this.createdAt,
     this.createdBy,
@@ -80,31 +147,42 @@ class Bill {
   /// validation question, not a model invariant.
   final List<BillLineItem> lineItems;
 
-  /// A flat rupee amount taken off [subtotal], or null for no discount.
+  /// This bill's own discount, applied to [itemSubtotal] - the sum of
+  /// lines that have already had their own per-line discount taken off -
+  /// not to [grossSubtotal]. See the class doc comment for exactly why that
+  /// order is locked.
   ///
-  /// Chosen over a percentage deliberately: a flat amount composes with any
-  /// mix of line rates with no rounding ambiguity, and section 2.7 of
-  /// `docs/billing-discussion.md` already flags invoice-level percentage
-  /// discounts as the one place a tax consequence can quietly go wrong -
-  /// a risk worth avoiding given this model computes no tax at all and so
-  /// could not catch that kind of error even if it wanted to. This field
-  /// only ever reduces [total]; it has no effect on [taxAmount], which stays
-  /// exactly what was typed in regardless of any discount applied here -
-  /// nothing in this model implies [taxAmount] was recalculated against the
-  /// discounted figure.
-  final double? discount;
+  /// Can be flat or percentage ([DiscountType]) as of the owner's decision
+  /// superseding §2.2 of `docs/billing-requirements.md`, which had locked
+  /// this to flat-only. Null means no bill-level discount - [total] then
+  /// equals [itemSubtotal] plus tax. Nothing here stops `discount.value`
+  /// from exceeding [itemSubtotal] (flat) or 100 (percent); see
+  /// [subtotalAfterDiscount]'s doc comment for how that is still caught,
+  /// one layer up.
+  final Discount? discount;
 
-  /// Reference only - see the class doc comment. Unvalidated, like every
-  /// other free-form identifier in this codebase (`Worker.phone`,
-  /// `LedgerParty.phone`).
+  /// Reference only, exactly as it always was - see the class doc comment.
+  /// Unvalidated, like every other free-form identifier in this codebase
+  /// (`Worker.phone`, `LedgerParty.phone`). Unlike [gstPercent] below, this
+  /// field is not part of any calculation and never will be - a GSTIN is an
+  /// identity string, not a number to compute with.
   final String? gstin;
 
-  /// Reference only - whatever tax figure was printed or quoted. Not derived
-  /// from [lineItems], [discount] or any rate, and not included in [total]
-  /// below: the ledger entry this bill posts is the commercial amount owed,
-  /// and mixing a reference-only tax figure into that would be computing
-  /// tax by accident, which is precisely what this model promises not to do.
-  final double? taxAmount;
+  /// The GST rate to apply, e.g. `18.0` for 18% - the one real INPUT behind
+  /// [taxAmount] now that GST is calculated rather than typed in as a bare
+  /// reference figure (see the class doc comment). This REPLACES the old
+  /// `taxAmount` input field outright; there is no migrated or compatible
+  /// reading of an old stored `taxAmount` value as a rate, because the two
+  /// are different units (a rupee figure vs. a percentage) and no live data
+  /// exists yet to migrate (see `docs/billing-requirements.md`'s status -
+  /// this is a demo app with seed/fake data only).
+  ///
+  /// Null (or any bill where this is never set) means no tax is added -
+  /// [taxAmount] then reads as exactly `0`, and [total] equals
+  /// [subtotalAfterDiscount]. A business that is not GST-registered, or an
+  /// owner who has simply not entered a rate yet, must never have a rate
+  /// assumed on their behalf.
+  final double? gstPercent;
 
   final String? note;
 
@@ -132,22 +210,51 @@ class Bill {
   /// requirement is enforced.
   final String? voidReason;
 
-  /// Sum of every line's `quantity * rate`, before [discount]. Derived, not
-  /// stored - the same reasoning as `LedgerParty.balance`: a subtotal that
-  /// could be typed independently of the lines that are supposed to add up
-  /// to it is a subtotal that can drift from its own evidence. If this ever
-  /// needs to be cached for a list screen that cannot afford to re-walk every
-  /// bill's lines, cache it the way `LedgerParty.balance` is cached - as a
-  /// value recomputed inside the same transaction that writes the lines,
-  /// never typed in independently - rather than adding a second source of
-  /// truth here.
-  double get subtotal => lineItems.fold(0.0, (sum, l) => sum + l.amount);
+  /// Sum of every line's raw `quantity * rate`, before ANY discount at
+  /// either level - the "lineGross" total from the class doc comment,
+  /// summed. This is **not** what [discount] is ever applied against; it
+  /// exists for a UI that wants to show "items, before any discount" as its
+  /// own line, separate from [itemSubtotal]. Derived, not stored - the same
+  /// reasoning as `LedgerParty.balance`: a subtotal that could be typed
+  /// independently of the lines that are supposed to add up to it is a
+  /// subtotal that can drift from its own evidence.
+  double get grossSubtotal =>
+      lineItems.fold(0.0, (sum, l) => sum + l.grossAmount);
 
-  /// [subtotal] minus [discount]. This, not [subtotal], is the figure this
-  /// bill's linked [LedgerEntry] must carry as its `amount` - the ledger only
-  /// ever needs to know what the account now owes (or is owed), which is the
-  /// post-discount total, not how the bill arrived at it.
-  double get total => subtotal - (discount ?? 0);
+  /// Sum of every line's [BillLineItem.netAmount] - i.e. after each line's
+  /// own discount has already been taken off, but before this bill's own
+  /// [discount]. This is the "itemSubtotal" of the class doc comment's
+  /// locked order, and the figure [discount] is actually applied against.
+  double get itemSubtotal => lineItems.fold(0.0, (sum, l) => sum + l.netAmount);
+
+  /// [itemSubtotal] minus this bill's own [discount] (zero if there is
+  /// none) - the "subtotalAfterDiscount" of the class doc comment's locked
+  /// order, and the figure [taxAmount] is calculated against.
+  ///
+  /// This is the figure the negative-total guard (repository layer, not
+  /// this model) should check to catch a bill-level discount that exceeds
+  /// what it is applied against - independently of [total], which can
+  /// still be negative or still be non-negative depending on [gstPercent]
+  /// even when this is fine, but can never be made non-negative by tax
+  /// alone once this itself has gone negative, since [taxAmount] is a
+  /// fixed proportion of it and keeps the same sign.
+  double get subtotalAfterDiscount =>
+      itemSubtotal - (discount?.amountOff(itemSubtotal) ?? 0);
+
+  /// GST on [subtotalAfterDiscount] at [gstPercent] - see the class doc
+  /// comment for the exact order this sits in. DERIVED, never stored: the
+  /// one thing the old reference-only `taxAmount` field could do that this
+  /// can't is quietly disagree with the bill it was supposedly describing,
+  /// which is exactly the failure mode this change closes. `0` whenever
+  /// [gstPercent] is null.
+  double get taxAmount => subtotalAfterDiscount * (gstPercent ?? 0) / 100;
+
+  /// [subtotalAfterDiscount] plus [taxAmount] - the figure this bill's
+  /// linked [LedgerEntry] must carry as its `amount`. Tax is ADDED here now,
+  /// per the owner's explicit instruction superseding the old rule that it
+  /// never folded into the commercial total - the ledger only ever needs to
+  /// know what the account was charged, and that charge now includes tax.
+  double get total => subtotalAfterDiscount + taxAmount;
 
   /// True once this bill has been voided. See the class doc comment for what
   /// voiding must do to the linked [LedgerEntry] in lockstep.
@@ -155,9 +262,9 @@ class Bill {
 
   Bill copyWith({
     List<BillLineItem>? lineItems,
-    double? discount,
+    Discount? discount,
     String? gstin,
-    double? taxAmount,
+    double? gstPercent,
     String? note,
     DateTime? voidedAt,
     String? voidedBy,
@@ -171,7 +278,7 @@ class Bill {
         lineItems: lineItems ?? this.lineItems,
         discount: discount ?? this.discount,
         gstin: gstin ?? this.gstin,
-        taxAmount: taxAmount ?? this.taxAmount,
+        gstPercent: gstPercent ?? this.gstPercent,
         note: note ?? this.note,
         createdAt: createdAt,
         createdBy: createdBy,
@@ -185,9 +292,9 @@ class Bill {
         'billNumber': billNumber,
         'date': date,
         'lineItems': [for (final l in lineItems) l.toMap()],
-        'discount': discount,
+        'discount': discount?.toMap(),
         'gstin': gstin,
-        'taxAmount': taxAmount,
+        'gstPercent': gstPercent,
         'note': note,
         'createdAt': createdAt,
         'createdBy': createdBy,
@@ -205,11 +312,10 @@ class Bill {
           for (final raw in (map['lineItems'] as List? ?? const []))
             BillLineItem.fromMap(raw as Map<String, Object?>),
         ],
-        discount:
-            map['discount'] == null ? null : asDouble(map['discount']),
+        discount: Discount.fromMap(map['discount']),
         gstin: map['gstin'] as String?,
-        taxAmount:
-            map['taxAmount'] == null ? null : asDouble(map['taxAmount']),
+        gstPercent:
+            map['gstPercent'] == null ? null : asDouble(map['gstPercent']),
         note: map['note'] as String?,
         createdAt: asDateOrNull(map['createdAt']),
         createdBy: map['createdBy'] as String?,

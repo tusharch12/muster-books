@@ -1,3 +1,4 @@
+import 'package:flutter_app/src/core/discount.dart';
 import 'package:flutter_app/src/core/enums.dart';
 import 'package:flutter_app/src/core/roles.dart';
 import 'package:flutter_app/src/models/bill.dart';
@@ -14,12 +15,22 @@ import 'package:flutter_test/flutter_test.dart';
 /// permission check (`Role.canVoidLedgerEntries` etc.) or the value a
 /// correct repository implementation MUST use (`Bill.total`). Each group
 /// below is labelled with the acceptance-criterion number it covers.
+///
+/// **UPDATED, not left pinning a superseded formula.** §2.2/§2.3 of
+/// `docs/billing-requirements.md` - flat-only discount, GST as pure
+/// reference - were reopened and superseded on 2026-10-10: discounts are
+/// now flat-or-percent at both the item and bill level, and GST is a real
+/// calculation (`Bill.gstPercent` in, `Bill.taxAmount` derived and folded
+/// into `Bill.total`). Every assertion below that depended on the old
+/// "subtotal minus flat discount, tax never added" rule has been rewritten
+/// against the new one - see `Bill`'s class doc comment for the exact
+/// locked order this file now exercises instead.
 void main() {
   Bill billOf({
     required List<BillLineItem> lineItems,
-    double? discount,
+    Discount? discount,
     String? gstin,
-    double? taxAmount,
+    double? gstPercent,
   }) =>
       Bill(
         id: 'b1',
@@ -29,7 +40,7 @@ void main() {
         lineItems: lineItems,
         discount: discount,
         gstin: gstin,
-        taxAmount: taxAmount,
+        gstPercent: gstPercent,
       );
 
   LedgerEntry entryOf(
@@ -75,51 +86,54 @@ void main() {
       ]);
 
       // 10*350 + 2*500 + 1*250 = 3500 + 1000 + 250 = 4750
-      expect(bill.subtotal, 4750);
+      expect(bill.itemSubtotal, 4750);
       expect(
         bill.total,
         4750,
-        reason: 'no discount means total must equal subtotal exactly - a '
-            'rounding or sign slip here overcharges or undercharges every '
-            'bill with no discount at all',
+        reason: 'no discount and no GST means total must equal itemSubtotal '
+            'exactly - a rounding or sign slip here overcharges or '
+            'undercharges every bill with no discount at all',
       );
     });
   });
 
   // --------------------------------------------------------------------
   // §5.2 - discount reduces total, never the figure the ledger would post
+  // (updated: discount is now a Discount(type, value) pair, not a bare
+  // double, and is applied to itemSubtotal rather than a single "subtotal")
   // --------------------------------------------------------------------
   group('criterion 2 - a bill with a discount', () {
-    test('total is the post-discount figure, not the subtotal', () {
+    test('total is the post-discount figure, not the itemSubtotal', () {
       final bill = billOf(
         lineItems: const [
           BillLineItem(description: 'Paint', quantity: 4, rate: 1200),
         ],
-        discount: 800,
+        discount: const Discount(type: DiscountType.flat, value: 800),
       );
 
-      expect(bill.subtotal, 4800);
-      expect(bill.total, 4000, reason: 'subtotal (4800) - discount (800)');
+      expect(bill.itemSubtotal, 4800);
+      expect(bill.total, 4000,
+          reason: 'itemSubtotal (4800) - flat discount (800)');
       expect(
         bill.total,
-        isNot(bill.subtotal),
-        reason: 'a repository that posts the subtotal instead of the total '
+        isNot(bill.itemSubtotal),
+        reason: 'a repository that posts itemSubtotal instead of total '
             'would overcharge the customer by exactly the discount amount',
       );
     });
 
     test(
         'the value a correct repository must carry into the posted '
-        'LedgerEntry.amount is bill.total, not bill.subtotal - pinned at '
-        'the model level per Bill\'s own doc comment, since there is no '
+        'LedgerEntry.amount is bill.total, not bill.itemSubtotal - pinned '
+        'at the model level per Bill\'s own doc comment, since there is no '
         'repository yet to post through', () {
       final bill = billOf(
         lineItems: const [
           BillLineItem(description: 'Tiles', quantity: 100, rate: 60),
         ],
-        discount: 500,
+        discount: const Discount(type: DiscountType.flat, value: 500),
       );
-      expect(bill.subtotal, 6000);
+      expect(bill.itemSubtotal, 6000);
       expect(bill.total, 5500);
 
       // Simulate what a correct BillRepository.create must do: post one
@@ -139,14 +153,28 @@ void main() {
       expect(correctlyPostedEntry.amount, 5500);
       expect(
         correctlyPostedEntry.amount,
-        isNot(bill.subtotal),
-        reason: 'if a repository implementation posts bill.subtotal here '
-            'instead of bill.total, every discounted bill overcharges the '
-            'customer by exactly the discount - this is the single most '
-            'important value this test suite pins for the repository '
+        isNot(bill.itemSubtotal),
+        reason: 'if a repository implementation posts bill.itemSubtotal '
+            'here instead of bill.total, every discounted bill overcharges '
+            'the customer by exactly the discount - this is the single '
+            'most important value this test suite pins for the repository '
             'author',
       );
       expect(correctlyPostedEntry.signedAmount, 5500);
+    });
+
+    test('a percentage discount is computed against itemSubtotal, not '
+        'grossSubtotal - new in this pass, since §2.2 originally ruled '
+        'percentage out entirely', () {
+      final bill = billOf(
+        lineItems: const [
+          BillLineItem(description: 'Paint', quantity: 4, rate: 1200),
+        ],
+        discount: const Discount(type: DiscountType.percent, value: 10),
+      );
+
+      expect(bill.itemSubtotal, 4800);
+      expect(bill.total, 4320, reason: '4800 - 10% of 4800');
     });
   });
 
@@ -159,7 +187,7 @@ void main() {
         lineItems: const [
           BillLineItem(description: 'Service', quantity: 1, rate: 12000),
         ],
-        discount: 1000,
+        discount: const Discount(type: DiscountType.flat, value: 1000),
       );
       expect(bill.total, 11000);
 
@@ -366,54 +394,72 @@ void main() {
   });
 
   // --------------------------------------------------------------------
-  // §5.12 / §5.13 - GST fields are optional and never feed total
+  // §5.12 / §5.13 - UPDATED: these pinned "GST never feeds total" under the
+  // old reference-only rule. That rule is superseded - GST is now a real
+  // calculation (gstin stays pure reference; gstPercent/taxAmount do not).
   // --------------------------------------------------------------------
-  group('criterion 12 - a blank GSTIN/tax-amount never blocks posting', () {
-    test('a bill with null gstin and null taxAmount constructs fine and '
-        'its total is unaffected', () {
+  group('criterion 12 - a blank GSTIN/gstPercent never blocks posting', () {
+    test('a bill with null gstin and null gstPercent constructs fine, '
+        'taxAmount reads zero, and total is unaffected', () {
       final bill = billOf(
         lineItems: const [
           BillLineItem(description: 'Repair', quantity: 1, rate: 2500),
         ],
         gstin: null,
-        taxAmount: null,
+        gstPercent: null,
       );
 
       expect(bill.gstin, isNull);
-      expect(bill.taxAmount, isNull);
+      expect(bill.gstPercent, isNull);
+      expect(bill.taxAmount, 0);
       expect(bill.total, 2500,
-          reason: 'GST fields being absent must never block construction '
-              'or change the commercial total');
+          reason: 'GST fields being absent must never block construction, '
+              'and a null gstPercent must read as zero tax, not an error');
     });
   });
 
-  group('criterion 13 - taxAmount is independent of total', () {
-    test('two bills identical except for taxAmount have identical totals',
-        () {
+  group('criterion 13 (superseded) - gstin stays independent of total; '
+      'gstPercent now deliberately is NOT, and taxAmount folds into total',
+      () {
+    test('two bills identical except for gstin have identical totals - '
+        'gstin is still pure reference', () {
       final lineItems = const [
         BillLineItem(description: 'AMC - October', quantity: 1, rate: 8000),
       ];
 
-      final withoutTax = billOf(lineItems: lineItems, taxAmount: null);
-      final withTax = billOf(lineItems: lineItems, taxAmount: 1440);
+      final withoutGstin = billOf(lineItems: lineItems, gstin: null);
+      final withGstin =
+          billOf(lineItems: lineItems, gstin: '27AAAAA0000A1Z5');
 
-      expect(withoutTax.total, withTax.total,
-          reason: 'changing taxAmount must never change total - they are '
-              'computed completely independently, by design (taxAmount is '
-              'reference-only, never part of the commercial figure the '
-              'ledger entry carries)');
-      expect(withTax.total, 8000);
+      expect(withoutGstin.total, withGstin.total,
+          reason: 'changing gstin must never change total - it carries no '
+              'arithmetic, unlike gstPercent now');
+      expect(withGstin.total, 8000);
     });
 
-    test('a large, obviously-wrong taxAmount still leaves total untouched',
-        () {
-      final bill = billOf(
-        lineItems: const [
-          BillLineItem(description: 'Consulting', quantity: 10, rate: 1000),
-        ],
-        taxAmount: 999999,
+    test('changing gstPercent DOES change total now - this is the whole '
+        'point of the change from a reference figure to a real '
+        'calculation', () {
+      final lineItems = const [
+        BillLineItem(description: 'Consulting', quantity: 10, rate: 1000),
+      ];
+
+      final withoutTax = billOf(lineItems: lineItems, gstPercent: null);
+      final withTax = billOf(lineItems: lineItems, gstPercent: 18);
+
+      expect(withoutTax.total, 10000);
+      expect(withTax.taxAmount, 1800, reason: '18% of itemSubtotal (10000)');
+      expect(withTax.total, 11800,
+          reason: 'taxAmount is now ADDED into total, per the owner\'s '
+              'explicit instruction superseding the old reference-only '
+              'rule - this is the single most important behavioural '
+              'change this test suite pins for this pass');
+      expect(
+        withTax.total,
+        isNot(withoutTax.total),
+        reason: 'under the superseded rule these would have been equal; '
+            'under the new rule they must not be',
       );
-      expect(bill.total, 10000);
     });
   });
 
@@ -428,7 +474,7 @@ void main() {
         'GAP: a bill with zero line items has a total of zero and nothing '
         'in the model rejects it', () {
       final bill = billOf(lineItems: const []);
-      expect(bill.subtotal, 0);
+      expect(bill.itemSubtotal, 0);
       expect(bill.total, 0);
       // Bill's own doc comment calls this "a UI/repository validation
       // question, not a model invariant" - confirmed here. A repository
@@ -439,21 +485,27 @@ void main() {
     });
 
     test(
-        'GAP: a discount larger than the subtotal drives total negative, '
-        'unclamped - the model does not stop this', () {
+        'GAP: a discount larger than itemSubtotal drives '
+        'subtotalAfterDiscount (and total) negative, unclamped - the model '
+        'does not stop this', () {
       final bill = billOf(
         lineItems: const [
           BillLineItem(description: 'Small item', quantity: 1, rate: 100),
         ],
-        discount: 500,
+        discount: const Discount(type: DiscountType.flat, value: 500),
       );
-      expect(bill.subtotal, 100);
+      expect(bill.itemSubtotal, 100);
       expect(
-        bill.total,
+        bill.subtotalAfterDiscount,
         -400,
-        reason: 'nothing in Bill.total clamps at zero - an over-sized '
-            'discount silently produces a negative total',
+        reason: 'nothing in Bill.subtotalAfterDiscount clamps at zero - an '
+            'over-sized discount silently produces a negative figure, and '
+            'this is now the precise figure the repository guard should '
+            'check (see Bill\'s class doc comment)',
       );
+      expect(bill.total, -400,
+          reason: 'with no gstPercent, total mirrors subtotalAfterDiscount '
+              'exactly, so the same bug is still visible at total too');
       // REAL CONSEQUENCE: LedgerEntry.amount is conventionally treated as
       // a non-negative magnitude, with sign carried entirely by
       // LedgerDirection (see signedAmount: debit => +amount, credit =>
@@ -464,10 +516,18 @@ void main() {
       // customer owes instead of charging them a smaller amount, or
       // (worse) partly cancel out an unrelated earlier balance. This is a
       // genuine design gap: the model does not say whether a repository
-      // must (a) reject discount > subtotal, (b) clamp total at zero, or
-      // (c) flip direction when total is negative. None of those is
+      // must (a) reject discount > itemSubtotal, (b) clamp total at zero,
+      // or (c) flip direction when total is negative. None of those is
       // implemented or specified. Flagging for product/dev decision
-      // before a repository ships this path.
+      // before a repository ships this path. The existing guard
+      // (`created.total < 0`) still works against the new formula
+      // unchanged, but checking `created.subtotalAfterDiscount < 0`
+      // instead (or additionally) would let the error message name the
+      // discount as the cause even when gstPercent is set and could
+      // otherwise obscure a negative subtotalAfterDiscount by coincidence
+      // (it can't make it positive - tax keeps the same sign - but a
+      // repository author reading only `total` would have to re-derive
+      // that reasoning instead of reading it off a field built for it).
       final entryIfPostedNaively = LedgerEntry(
         id: 'e',
         partyId: bill.partyId,
@@ -492,7 +552,7 @@ void main() {
       final bill = billOf(lineItems: const [
         BillLineItem(description: 'Return of stock', quantity: -5, rate: 100),
       ]);
-      expect(bill.subtotal, -500);
+      expect(bill.itemSubtotal, -500);
       expect(bill.total, -500);
       // No validation anywhere rejects a negative quantity. This might be
       // an intentional way to model a return/adjustment line, or it might
@@ -510,7 +570,7 @@ void main() {
       final bill = billOf(lineItems: const [
         BillLineItem(description: 'Mistyped rate', quantity: 3, rate: -50),
       ]);
-      expect(bill.subtotal, -150);
+      expect(bill.itemSubtotal, -150);
     });
 
     test(
@@ -544,16 +604,16 @@ void main() {
   // belt-and-braces cross-check specific to this acceptance suite.
   // --------------------------------------------------------------------
   group('cross-check against the Bill model\'s own total', () {
-    test('a bill\'s total, not its subtotal, is what must flow into every '
-        'ledger-sign assertion above', () {
+    test('a bill\'s total, not its itemSubtotal, is what must flow into '
+        'every ledger-sign assertion above', () {
       final bill = billOf(
         lineItems: const [
           BillLineItem(description: 'A', quantity: 2, rate: 100),
           BillLineItem(description: 'B', quantity: 1, rate: 50),
         ],
-        discount: 30,
+        discount: const Discount(type: DiscountType.flat, value: 30),
       );
-      expect(bill.subtotal, 250);
+      expect(bill.itemSubtotal, 250);
       expect(bill.total, 220);
 
       final customerBalance = balanceOf([
@@ -562,9 +622,9 @@ void main() {
       expect(customerBalance, 220);
       expect(
         customerBalance,
-        isNot(bill.subtotal),
-        reason: 'if this ever equals 250, someone wired the subtotal into '
-            'the ledger instead of the total',
+        isNot(bill.itemSubtotal),
+        reason: 'if this ever equals 250, someone wired the itemSubtotal '
+            'into the ledger instead of the total',
       );
     });
   });
