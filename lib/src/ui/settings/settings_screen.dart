@@ -333,7 +333,8 @@ class _StepperRow extends StatelessWidget {
             value,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'IBM Plex Mono',
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
           ),

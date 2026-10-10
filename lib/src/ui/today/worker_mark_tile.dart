@@ -91,6 +91,7 @@ class WorkerMarkTile extends ConsumerWidget {
                             code,
                             style: text.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
+                              fontFamily: 'IBM Plex Mono',
                               fontFeatures: const [
                                 FontFeature.tabularFigures(),
                               ],
@@ -138,8 +139,8 @@ class WorkerMarkTile extends ConsumerWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    StatusBadge(status: entry?.status, size: 42),
-                    const SizedBox(height: 2),
+                    StatusChip(status: entry?.status),
+                    const SizedBox(height: 4),
                     Text(
                       style.label,
                       textAlign: TextAlign.center,
@@ -286,6 +287,7 @@ class _OvertimeStepper extends ConsumerWidget {
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: has ? scheme.primary : scheme.onSurfaceVariant,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),

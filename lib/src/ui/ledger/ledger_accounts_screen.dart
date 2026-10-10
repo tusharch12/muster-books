@@ -170,10 +170,11 @@ class _PartyTile extends StatelessWidget {
       trailing: Text(
         Fmt.money(party.balance.abs(), symbol),
         style: text.titleMedium?.copyWith(
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w600,
           color: settled
               ? scheme.onSurfaceVariant
               : (party.balance > 0 ? scheme.error : scheme.primary),
+          fontFamily: 'IBM Plex Mono',
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),

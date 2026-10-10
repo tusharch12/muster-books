@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 /// Empty and error states, written as plain sentences an owner can act on.
 class EmptyState extends StatelessWidget {
   const EmptyState({
@@ -150,15 +152,10 @@ class NoticeBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final colors = Theme.of(context).extension<AppColors>()!;
     final (Color bg, Color fg) = switch (tone) {
       NoticeTone.info => (scheme.secondaryContainer, scheme.onSecondaryContainer),
-      NoticeTone.warning => (
-          Color.alphaBlend(
-            const Color(0xFFB26A00).withValues(alpha: 0.18),
-            scheme.surface,
-          ),
-          scheme.onSurface,
-        ),
+      NoticeTone.warning => (colors.flagBg, colors.flag),
       NoticeTone.danger => (scheme.errorContainer, scheme.onErrorContainer),
     };
     return Container(
@@ -207,8 +204,9 @@ class SummaryRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final style = (emphasis ? text.titleMedium : text.bodyLarge)?.copyWith(
-      fontWeight: emphasis ? FontWeight.w800 : FontWeight.w500,
+      fontWeight: emphasis ? FontWeight.w600 : FontWeight.w500,
       color: valueColor,
+      fontFamily: 'IBM Plex Mono',
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     return Padding(

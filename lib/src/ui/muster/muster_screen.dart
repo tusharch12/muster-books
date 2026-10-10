@@ -289,7 +289,7 @@ class _LegendRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         children: [
-          StatusBadge(status: status, size: 38, showIcon: false),
+          StatusChip(status: status),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

@@ -302,8 +302,9 @@ class _DayHeaderCell extends StatelessWidget {
             style: TextStyle(
               fontSize: 15,
               height: 1.1,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w600,
               color: isToday ? scheme.onPrimaryContainer : null,
+              fontFamily: 'IBM Plex Mono',
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -364,6 +365,7 @@ class _NameCell extends StatelessWidget {
               style: TextStyle(
                 fontSize: 10.5,
                 height: 1.15,
+                fontFamily: 'IBM Plex Mono',
                 color: scheme.onSurfaceVariant,
               ),
             ),
@@ -429,9 +431,11 @@ class _MarkCell extends StatelessWidget {
           Text(
             style.code,
             style: TextStyle(
+              fontFamily: 'IBM Plex Mono',
               fontSize: style.code.length > 2 ? 11 : 13.5,
               height: 1.1,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.2,
               color: style.foreground,
             ),
           ),
@@ -439,9 +443,10 @@ class _MarkCell extends StatelessWidget {
             Text(
               '+${Fmt.days(entry!.otHours)}',
               style: TextStyle(
+                fontFamily: 'IBM Plex Mono',
                 fontSize: 9,
                 height: 1.1,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 color: scheme.primary,
               ),
             ),
@@ -471,7 +476,8 @@ class _TotalsCell extends StatelessWidget {
             style: const TextStyle(
               fontSize: 15,
               height: 1.1,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w600,
+              fontFamily: 'IBM Plex Mono',
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),

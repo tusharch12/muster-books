@@ -182,6 +182,7 @@ class _WorkerListTile extends ConsumerWidget {
               style: TextStyle(
                 fontSize: 12,
                 color: scheme.onSurfaceVariant,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -209,6 +210,7 @@ class _WorkerListTile extends ConsumerWidget {
                       (worker.wageType == WageType.daily ? ' / day' : ' / month'),
               style: TextStyle(
                 color: scheme.onSurfaceVariant,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),

@@ -26,139 +26,175 @@ class StatusStyle {
   final IconData icon;
 }
 
-/// Semantic families:
+/// Semantic families, matched to the design's fixed status palette:
 ///  * worked / paid  -> green
-///  * partial        -> amber
+///  * partial        -> blue (half day), orange (unpaid leave)
 ///  * loss of pay    -> red
-///  * non-working    -> blue
-///  * not marked     -> neutral grey, outlined, never red
+///  * non-working    -> violet (paid leave), grey (weekly off), gold (holiday)
+///  * not marked     -> the weekly-off grey again, but never filled - see
+///    [notMarked].
+///
+/// Unlike the rest of the theme, these nine colours are **identical in light
+/// and dark mode** - that is a deliberate design decision, not an oversight.
+/// Only the tinted background and border derived from them adapt to the
+/// current surface.
 abstract final class StatusPalette {
   static StatusStyle of(BuildContext context, AttendanceStatus? status) {
-    final scheme = Theme.of(context).colorScheme;
-    final dark = scheme.brightness == Brightness.dark;
-
     if (status == null) return notMarked(context);
 
-    ({Color bg, Color fg, Color br}) family(Color seed) {
-      return dark
-          ? (
-              bg: Color.alphaBlend(seed.withValues(alpha: 0.26), scheme.surface),
-              fg: _lighten(seed, 0.42),
-              br: seed.withValues(alpha: 0.75),
-            )
-          : (
-              bg: Color.alphaBlend(seed.withValues(alpha: 0.14), scheme.surface),
-              fg: _darken(seed, 0.28),
-              br: seed.withValues(alpha: 0.55),
-            );
-    }
-
-    final (Color seed, IconData icon) = switch (status) {
-      AttendanceStatus.present => (_green, Icons.check_rounded),
-      AttendanceStatus.doubleShift => (_deepGreen, Icons.done_all_rounded),
-      AttendanceStatus.paidLeave => (_teal, Icons.beach_access_rounded),
-      AttendanceStatus.halfDay => (_amber, Icons.hourglass_bottom_rounded),
-      AttendanceStatus.absent => (_red, Icons.close_rounded),
-      AttendanceStatus.unpaidLeave => (_deepRed, Icons.money_off_rounded),
-      AttendanceStatus.weeklyOff => (_blue, Icons.weekend_rounded),
-      AttendanceStatus.holiday => (_violet, Icons.celebration_rounded),
-    };
-
-    final c = family(seed);
+    final scheme = Theme.of(context).colorScheme;
+    final seed = _colorOf(status);
     return StatusStyle(
       code: status.code,
       label: status.label,
-      background: c.bg,
-      foreground: c.fg,
-      border: c.br,
-      icon: icon,
+      // ~13% of the status colour over the current surface - light enough
+      // to tell statuses apart in a glance, not so strong it fights the text
+      // colour sitting on top of it.
+      background: Color.alphaBlend(seed.withValues(alpha: 0.13), scheme.surface),
+      foreground: seed,
+      border: seed.withValues(alpha: 0.32),
+      icon: _iconOf(status),
     );
   }
 
-  /// The missing record. Deliberately colourless and dashed-looking so it can
-  /// never be mistaken for Absent.
+  /// The missing record. Deliberately colourless, unfilled and dashed so it
+  /// can never be mistaken for Absent - the one confusion this whole app is
+  /// built to prevent. Shares [_weeklyOff]'s grey (the design's own choice),
+  /// but the dashed, unfilled outline keeps it visually distinct regardless.
   static StatusStyle notMarked(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return StatusStyle(
+    return const StatusStyle(
       code: '--',
       label: 'Not marked',
-      background: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-      foreground: scheme.onSurfaceVariant,
-      border: scheme.outline,
+      background: Colors.transparent,
+      foreground: _weeklyOff,
+      border: _weeklyOff,
       icon: Icons.help_outline_rounded,
     );
   }
 
-  static const Color _green = Color(0xFF1E8E3E);
-  static const Color _deepGreen = Color(0xFF0B6B2B);
-  static const Color _teal = Color(0xFF00796B);
-  static const Color _amber = Color(0xFFB26A00);
-  static const Color _red = Color(0xFFC62828);
-  static const Color _deepRed = Color(0xFF8E0000);
-  static const Color _blue = Color(0xFF1565C0);
-  static const Color _violet = Color(0xFF6A1B9A);
+  static Color _colorOf(AttendanceStatus status) => switch (status) {
+        AttendanceStatus.present => _present,
+        AttendanceStatus.halfDay => _halfDay,
+        AttendanceStatus.absent => _absent,
+        AttendanceStatus.paidLeave => _paidLeave,
+        AttendanceStatus.unpaidLeave => _unpaidLeave,
+        AttendanceStatus.weeklyOff => _weeklyOff,
+        AttendanceStatus.holiday => _holiday,
+        AttendanceStatus.doubleShift => _doubleShift,
+      };
 
-  static Color _darken(Color c, double amount) =>
-      HSLColor.fromColor(c)
-          .withLightness(
-            (HSLColor.fromColor(c).lightness - amount).clamp(0.0, 1.0),
-          )
-          .toColor();
+  // Used only by the bigger status-picker tiles, which have room for an icon
+  // alongside the code and label - the compact chip (`StatusChip`) never
+  // shows one, per the design.
+  static IconData _iconOf(AttendanceStatus status) => switch (status) {
+        AttendanceStatus.present => Icons.check_rounded,
+        AttendanceStatus.doubleShift => Icons.done_all_rounded,
+        AttendanceStatus.paidLeave => Icons.beach_access_rounded,
+        AttendanceStatus.halfDay => Icons.hourglass_bottom_rounded,
+        AttendanceStatus.absent => Icons.close_rounded,
+        AttendanceStatus.unpaidLeave => Icons.money_off_rounded,
+        AttendanceStatus.weeklyOff => Icons.weekend_rounded,
+        AttendanceStatus.holiday => Icons.celebration_rounded,
+      };
 
-  static Color _lighten(Color c, double amount) =>
-      HSLColor.fromColor(c)
-          .withLightness(
-            (HSLColor.fromColor(c).lightness + amount).clamp(0.0, 1.0),
-          )
-          .toColor();
+  static const Color _present = Color(0xFF1E8A4F);
+  static const Color _halfDay = Color(0xFF1583A8);
+  static const Color _absent = Color(0xFFD2413A);
+  static const Color _paidLeave = Color(0xFF8368CB);
+  static const Color _unpaidLeave = Color(0xFFC06A2E);
+  static const Color _weeklyOff = Color(0xFF7E8D84);
+  static const Color _holiday = Color(0xFFA98518);
+  static const Color _doubleShift = Color(0xFF4A6AD0);
 }
 
-/// A small square badge showing a status code. Used in rows and in the
-/// muster-roll cells, so the two never drift apart visually.
-class StatusBadge extends StatelessWidget {
-  const StatusBadge({
-    required this.status,
-    this.size = 44,
-    this.showIcon = true,
-    super.key,
-  });
+/// The compact status pill used wherever a mark needs to be shown inline:
+/// Today rows, the muster legend, and anywhere else a single glance needs to
+/// tell one status from another.
+///
+/// Deliberately just the code, in the mono face, on a flat tint - no icon,
+/// no label stacked underneath. Where a caller wants the full label next to
+/// it (the Today row does), that is the caller's own [Text], not part of
+/// this widget.
+class StatusChip extends StatelessWidget {
+  const StatusChip({required this.status, this.dense = false, super.key});
 
   final AttendanceStatus? status;
-  final double size;
-  final bool showIcon;
+
+  /// A smaller cut for tight spaces (the muster legend). The Today row uses
+  /// the regular size, which is still small by the standards of the old
+  /// icon-and-label badge this replaces, but needs to stay a comfortable
+  /// thumb target since it opens the status picker.
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
     final style = StatusPalette.of(context, status);
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
+    final notMarked = status == null;
+
+    final chip = Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: dense ? 7 : 9,
+        vertical: dense ? 3 : 4,
+      ),
       decoration: BoxDecoration(
         color: style.background,
-        borderRadius: BorderRadius.circular(size * 0.26),
-        border: Border.all(
-          color: style.border,
-          width: status == null ? 1.6 : 1.2,
+        borderRadius: BorderRadius.circular(5),
+        border: notMarked ? null : Border.all(color: style.border, width: 1),
+      ),
+      child: Text(
+        style.code,
+        style: TextStyle(
+          fontFamily: 'IBM Plex Mono',
+          fontSize: dense ? 10 : 11,
+          height: 1.1,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.3,
+          color: style.foreground,
         ),
       ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (showIcon && size >= 40)
-            Icon(style.icon, size: size * 0.34, color: style.foreground),
-          Text(
-            style.code,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: size * (style.code.length > 2 ? 0.26 : 0.30),
-              height: 1.1,
-              fontWeight: FontWeight.w800,
-              color: style.foreground,
-            ),
-          ),
-        ],
-      ),
+    );
+
+    if (!notMarked) return chip;
+
+    // Dashed instead of solid: a different outline style reads as a
+    // different *kind* of thing even in a hurry, which is the point - this
+    // must never be skimmable as just another status colour.
+    return CustomPaint(
+      painter: _DashedRRectPainter(color: style.border, radius: 5),
+      child: chip,
     );
   }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({required this.color, required this.radius});
+
+  final Color color;
+  final double radius;
+
+  static const double _dashWidth = 3;
+  static const double _gapWidth = 2;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0.5, 0.5, size.width - 1, size.height - 1),
+      Radius.circular(radius),
+    );
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final metric = (Path()..addRRect(rrect)).computeMetrics().single;
+    var distance = 0.0;
+    while (distance < metric.length) {
+      final end = (distance + _dashWidth).clamp(0.0, metric.length);
+      canvas.drawPath(metric.extractPath(distance, end), paint);
+      distance = end + _gapWidth;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }

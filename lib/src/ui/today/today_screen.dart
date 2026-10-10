@@ -320,7 +320,8 @@ class _MarkAllPanel extends ConsumerWidget {
                       TextSpan(
                         text: '${progress.marked} / ${progress.total}',
                         style: text.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: 'IBM Plex Mono',
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),

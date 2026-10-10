@@ -269,6 +269,7 @@ class _IdentityCard extends StatelessWidget {
                         ? wageHint(worker, wage, symbol)
                         : 'Rate is hidden for your role',
                     style: text.bodyMedium?.copyWith(
+                      fontFamily: 'IBM Plex Mono',
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -440,8 +441,9 @@ class _CountTile extends StatelessWidget {
             '$count',
             style: TextStyle(
               fontSize: 18,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w600,
               color: style.foreground,
+              fontFamily: 'IBM Plex Mono',
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -627,11 +629,12 @@ class _WageHistoryCard extends StatelessWidget {
                           Fmt.money(w.amount, symbol),
                           style: text.bodyLarge?.copyWith(
                             fontWeight: w.effectiveTo == null
-                                ? FontWeight.w800
+                                ? FontWeight.w600
                                 : FontWeight.w500,
                             color: w.effectiveTo == null
                                 ? null
                                 : scheme.onSurfaceVariant,
+                            fontFamily: 'IBM Plex Mono',
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),

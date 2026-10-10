@@ -146,10 +146,11 @@ class _BalanceHeader extends StatelessWidget {
           Text(
             Fmt.money(balance.abs(), symbol),
             style: text.displaySmall?.copyWith(
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w600,
               color: settled
                   ? scheme.onSurface
                   : (balance > 0 ? scheme.error : scheme.primary),
+              fontFamily: 'IBM Plex Mono',
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -195,7 +196,8 @@ class _MiniStat extends StatelessWidget {
         Text(
           value,
           style: text.titleSmall?.copyWith(
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
+            fontFamily: 'IBM Plex Mono',
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
@@ -246,6 +248,7 @@ class _NetPayoutStrip extends ConsumerWidget {
                   '  -  ${Fmt.money(result.deductions, symbol)} deductions',
                   style: text.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
+                    fontFamily: 'IBM Plex Mono',
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -254,8 +257,9 @@ class _NetPayoutStrip extends ConsumerWidget {
               Text(
                 Fmt.money(result.netPay, symbol),
                 style: text.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
                   color: scheme.primary,
+                  fontFamily: 'IBM Plex Mono',
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -300,7 +304,8 @@ class _StatementTile extends ConsumerWidget {
             Text(
               Fmt.dayShort.format(entry.date),
               style: text.labelLarge?.copyWith(
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -322,8 +327,9 @@ class _StatementTile extends ConsumerWidget {
             Text(
               '${isDebit ? '+' : '-'} ${Fmt.money(entry.amount, symbol)}',
               style: text.titleSmall?.copyWith(
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
                 color: amountColor,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -331,6 +337,7 @@ class _StatementTile extends ConsumerWidget {
               'bal ${Fmt.money(line.balanceAfter.abs(), symbol)}',
               style: text.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),

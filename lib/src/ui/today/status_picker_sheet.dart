@@ -204,8 +204,10 @@ class _StatusButton extends StatelessWidget {
               Text(
                 status.code,
                 style: TextStyle(
+                  fontFamily: 'IBM Plex Mono',
                   fontSize: 17,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
                   color: style.foreground,
                 ),
               ),
@@ -298,7 +300,8 @@ class _OvertimeEditor extends ConsumerWidget {
               Fmt.hours(hours),
               textAlign: TextAlign.center,
               style: text.titleMedium?.copyWith(
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
+                fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
