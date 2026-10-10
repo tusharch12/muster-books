@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "859137516508",
+    "project_id": "muster-books",
+    "storage_bucket": "muster-books.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:859137516508:android:ee51ba23f74daf606da519",
+        "android_client_info": {
+          "package_name": "com.example.flutter_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDbm8JrS8LHfqOkjS1WWLeCC60XjIqksrA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
