@@ -137,6 +137,15 @@ class LedgerController {
 ///
 /// The ledger screen reads only from here, so turning it into the supplier
 /// accounts screen is a change of [LedgerPartyType] and nothing else.
+///
+/// Every label below is its own exhaustive switch on [partyType] with no
+/// `default` and no shortcut through a boolean. That is deliberate: a single
+/// `isWorker` bool reads correctly for the two party types that exist today,
+/// but a third one would silently fall into the `else` branch and show
+/// supplier wording on an account that isn't a supplier - compiling cleanly
+/// and failing only on screen. Keeping [isWorker] as a convenience is fine
+/// (callers outside this class use it to choose between two known branches
+/// of their own), but nothing in this class may use it to decide a label.
 @immutable
 class LedgerVocabulary {
   const LedgerVocabulary(this.partyType);
@@ -145,41 +154,72 @@ class LedgerVocabulary {
 
   bool get isWorker => partyType == LedgerPartyType.worker;
 
-  String get partyNoun => isWorker ? 'worker' : 'supplier';
+  String get partyNoun => switch (partyType) {
+        LedgerPartyType.worker => 'worker',
+        LedgerPartyType.supplier => 'supplier',
+      };
 
-  String get partyNounCapital => isWorker ? 'Worker' : 'Supplier';
+  String get partyNounCapital => switch (partyType) {
+        LedgerPartyType.worker => 'Worker',
+        LedgerPartyType.supplier => 'Supplier',
+      };
 
-  String get listTitle => isWorker ? 'Worker ledger' : 'Supplier accounts';
+  String get listTitle => switch (partyType) {
+        LedgerPartyType.worker => 'Worker ledger',
+        LedgerPartyType.supplier => 'Supplier accounts',
+      };
 
-  String get accountsTitle => isWorker ? 'Worker accounts' : 'Supplier accounts';
+  String get accountsTitle => switch (partyType) {
+        LedgerPartyType.worker => 'Worker accounts',
+        LedgerPartyType.supplier => 'Supplier accounts',
+      };
 
-  String get emptyTitle =>
-      isWorker ? 'No worker accounts yet' : 'No suppliers yet';
+  String get emptyTitle => switch (partyType) {
+        LedgerPartyType.worker => 'No worker accounts yet',
+        LedgerPartyType.supplier => 'No suppliers yet',
+      };
 
-  String get emptyMessage => isWorker
-      ? 'Add a worker and their advance account appears here automatically.'
-      : 'Add a supplier to start recording bills and payments.';
+  String get emptyMessage => switch (partyType) {
+        LedgerPartyType.worker =>
+          'Add a worker and their advance account appears here automatically.',
+        LedgerPartyType.supplier =>
+          'Add a supplier to start recording bills and payments.',
+      };
 
   String get entriesEmptyTitle => 'Nothing recorded yet';
 
-  String get entriesEmptyMessage => isWorker
-      ? 'Advances, fines and payments you record will show here with a running balance.'
-      : 'Bills and payments you record will show here with a running balance.';
+  String get entriesEmptyMessage => switch (partyType) {
+        LedgerPartyType.worker =>
+          'Advances, fines and payments you record will show here with a running balance.',
+        LedgerPartyType.supplier =>
+          'Bills and payments you record will show here with a running balance.',
+      };
 
   /// The sign convention is the same for both; only the sentence changes.
   String balanceLabel(double balance) {
     if (balance.abs() < 0.5) return 'Account settled';
-    if (isWorker) {
-      return balance > 0 ? 'Taken from you' : 'You owe this worker';
-    }
-    return balance > 0 ? 'Paid in advance' : 'You owe this supplier';
+    return switch (partyType) {
+      LedgerPartyType.worker =>
+        balance > 0 ? 'Taken from you' : 'You owe this worker',
+      LedgerPartyType.supplier =>
+        balance > 0 ? 'Paid in advance' : 'You owe this supplier',
+    };
   }
 
-  String get addEntryTitle => isWorker ? 'Add entry' : 'Add bill or payment';
+  String get addEntryTitle => switch (partyType) {
+        LedgerPartyType.worker => 'Add entry',
+        LedgerPartyType.supplier => 'Add bill or payment',
+      };
 
-  String get debitLabel => isWorker ? 'Increases what they owe' : 'Reduces what you owe';
+  String get debitLabel => switch (partyType) {
+        LedgerPartyType.worker => 'Increases what they owe',
+        LedgerPartyType.supplier => 'Reduces what you owe',
+      };
 
-  String get creditLabel => isWorker ? 'Reduces what they owe' : 'Increases what you owe';
+  String get creditLabel => switch (partyType) {
+        LedgerPartyType.worker => 'Reduces what they owe',
+        LedgerPartyType.supplier => 'Increases what you owe',
+      };
 
   List<LedgerEntryType> get entryTypes => LedgerEntryType.forParty(partyType);
 }

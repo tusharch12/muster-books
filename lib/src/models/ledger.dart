@@ -16,6 +16,7 @@ class LedgerParty {
     required this.name,
     this.balance = 0,
     this.linkedWorkerId,
+    this.phone,
     this.updatedAt,
   });
 
@@ -30,13 +31,34 @@ class LedgerParty {
   /// Set when [partyType] is [LedgerPartyType.worker].
   final String? linkedWorkerId;
 
+  /// Optional, unvalidated at this layer - same house rule as [Worker.phone].
+  final String? phone;
+
   final DateTime? updatedAt;
+
+  LedgerParty copyWith({
+    String? name,
+    double? balance,
+    String? linkedWorkerId,
+    String? phone,
+    DateTime? updatedAt,
+  }) =>
+      LedgerParty(
+        id: id,
+        partyType: partyType,
+        name: name ?? this.name,
+        balance: balance ?? this.balance,
+        linkedWorkerId: linkedWorkerId ?? this.linkedWorkerId,
+        phone: phone ?? this.phone,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
 
   Map<String, Object?> toMap() => {
         'partyType': partyType.code,
         'name': name,
         'balance': balance,
         'linkedWorkerId': linkedWorkerId,
+        'phone': phone,
         'updatedAt': updatedAt,
       };
 
@@ -48,6 +70,7 @@ class LedgerParty {
         name: map['name'] as String? ?? '',
         balance: asDouble(map['balance']),
         linkedWorkerId: map['linkedWorkerId'] as String?,
+        phone: map['phone'] as String?,
         updatedAt: asDateOrNull(map['updatedAt']),
       );
 }

@@ -144,13 +144,42 @@ enum LedgerEntryType {
   ///    `payment` as money coming in, not going out - see the bug this
   ///    caused once in `lib/src/providers/real_payroll_source.dart`.
   ///  * A credit note reduces what we owe, so it moves toward positive.
+  ///
+  /// Structured as a switch on [this] whose every arm itself switches on
+  /// [party] with no `default` - deliberately, so this cannot compile by
+  /// accident. Today `advance`/`fine`/`deduction`/`bill`/`credit` happen to
+  /// answer the same way for both known party types and only `payment`
+  /// differs, but that is a coincidence of there being exactly two party
+  /// types, not a property of the entry type. The moment a third
+  /// [LedgerPartyType] value exists, every inner switch below fails to
+  /// compile until it has been told explicitly what that party type does -
+  /// there is no silent fallback to "whatever supplier does", which is
+  /// exactly the shape of bug `defaultDirection` was.
   LedgerDirection directionFor(LedgerPartyType party) => switch (this) {
-        advance || fine || deduction => LedgerDirection.debit,
-        bill => LedgerDirection.credit,
-        credit => LedgerDirection.debit,
-        payment => party == LedgerPartyType.worker
-            ? LedgerDirection.credit
-            : LedgerDirection.debit,
+        advance => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.debit,
+            LedgerPartyType.supplier => LedgerDirection.debit,
+          },
+        fine => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.debit,
+            LedgerPartyType.supplier => LedgerDirection.debit,
+          },
+        deduction => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.debit,
+            LedgerPartyType.supplier => LedgerDirection.debit,
+          },
+        payment => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.credit,
+            LedgerPartyType.supplier => LedgerDirection.debit,
+          },
+        bill => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.credit,
+            LedgerPartyType.supplier => LedgerDirection.credit,
+          },
+        credit => switch (party) {
+            LedgerPartyType.worker => LedgerDirection.debit,
+            LedgerPartyType.supplier => LedgerDirection.debit,
+          },
       };
 
   static List<LedgerEntryType> forParty(LedgerPartyType party) =>
