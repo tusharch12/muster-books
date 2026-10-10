@@ -1,23 +1,54 @@
 rules_version = '2';
 
 // =============================================================================
-// SECURITY MODEL - owner-only, one business per account
+// SECURITY MODEL - membership + role, one business per account
 // =============================================================================
 //
-// Every document lives under /businesses/{bizId}, and `bizId` IS the owner's
-// Firebase Auth uid (see FirebaseSessionRepository.bizIdForUid). So the whole
-// access question reduces to `request.auth.uid == bizId`, with no lookup
-// document and therefore no extra read charged on every rule evaluation.
+// Every document still lives under /businesses/{bizId}, but `bizId` is no
+// longer guaranteed to equal the caller's own uid - a business can now have
+// several users. Membership and role are instead recorded on a top-level
+// /users/{uid} document (see AppUser), one per signed-in account, which says
+// "which business" (`bizId`) and "as what" (`role`: 'admin' or 'user' - see
+// the Role enum). The access question for every other collection reduces to
+// "does the caller's own /users/{uid} doc say bizId == this business, and
+// (where the operation needs it) role == 'admin'".
 //
-// Everything outside /businesses/{bizId} is denied by default - there is no
-// top-level allow and no recursive wildcard anywhere in this file.
+// That reduction is not free: answering it needs ONE extra document read per
+// rule evaluation - the caller's own /users/{uid} doc - because there is no
+// other way to learn a caller's bizId or role without trusting a
+// client-supplied claim. `isMember`/`isAdmin` below do that read. Repeated
+// calls to `callerDoc()` within the same rule evaluation all resolve to the
+// same path, and Cloud Firestore caches repeated get()/exists() calls to the
+// same document within one evaluation, so this costs one real read, not one
+// per call site.
+//
+// `isOwner(bizId)` - the old, lookup-free "request.auth.uid == bizId" check -
+// is kept, but now only for the two writes where it is still the literally
+// correct question: creating /businesses/{bizId} itself, and the one-time
+// bootstrap write of its settings/config doc (see the comment at that rule
+// for why the lookup-based isAdmin cannot be used there). Everywhere else,
+// isOwner has been replaced by isMember or isAdmin per the matrix the product
+// owner signed off on in Role's doc comment.
+//
+// Two collections are deliberately MORE restrictive than plain membership:
+// workers/{id}/wages/{id} and payrolls/{id} are gated on isAdmin for READS
+// too, not just writes, because Role.canViewWages and Role.canViewPayroll are
+// admin-only - a normal user must never read a wage rate or a payout figure,
+// full stop. Every other collection accepts isMember for reads (both roles
+// see attendance, the ledger, worker names, settings, holidays) and isAdmin
+// for the writes that move money or change policy.
+//
+// Everything outside /businesses/{bizId} and the top-level /users collection
+// is denied by default - there is no other top-level allow and no recursive
+// wildcard anywhere in this file.
 //
 // WHY COLLECTIONS ARE LISTED ONE BY ONE, not with `match /{document=**}`:
 // Firestore grants access if ANY matching rule allows it. A recursive
 // wildcard under /businesses/{bizId} would therefore override the stricter
 // per-collection rules below (payroll locks, append-only wages, immutable
-// audit logs) and silently make them decorative. Enumerating is the only way
-// those invariants hold. A new collection must be added here or it is denied.
+// audit logs, admin-only wages/payroll reads) and silently make them
+// decorative. Enumerating is the only way those invariants hold. A new
+// collection must be added here or it is denied.
 //
 // INVARIANTS ENFORCED SERVER-SIDE (not just in the Dart layer):
 //   * wages are append-only      - amount/effectiveFrom/wageType immutable
@@ -25,6 +56,8 @@ rules_version = '2';
 //   * payroll_audit is append-only  - no update, no delete, ever
 //   * a locked payroll (lockedAt set) can only be written by the unlock path
 //   * nothing is ever hard-deleted that payroll history depends on
+//   * a normal user (role 'user') can never read a wage document or a
+//     payroll document, regardless of which worker it names
 //
 // KNOWN LIMITATION - ledger balances.
 // `LedgerParty.balance` must equal sum(entries.signedAmount). Rules cannot
@@ -32,12 +65,11 @@ rules_version = '2';
 // aggregate a subcollection. The invariant is held by the client transaction
 // in FirebaseLedgerRepository (entry write + FieldValue.increment in one
 // atomic unit) and is therefore only as strong as the app binary. Anyone with
-// the owner's credentials and a REST client could write an inconsistent
+// a member's credentials and a REST client could write an inconsistent
 // balance. Closing this properly needs a Cloud Function on
 // ledgers/{partyId}/entries/{entryId} onWrite that recomputes the parent, with
 // the `balance` field made rules-immutable from the client. Deliberately left
-// out for now: single-owner app, and FirebaseLedgerRepository.recomputeBalance
-// repairs drift.
+// out for now: FirebaseLedgerRepository.recomputeBalance repairs drift.
 //
 // KNOWN LIMITATION - payroll unlock path.
 // The unlock rule below verifies the SHAPE of an unlock (lockedAt cleared, a
@@ -46,6 +78,24 @@ rules_version = '2';
 // a batch. The audit doc is batched with the unlock client-side, so the two
 // cannot come apart through the app; a hand-crafted REST call could unlock
 // without the audit row.
+//
+// KNOWN LIMITATION - the last-admin invariant is client-enforced only.
+// A business may never be left with zero admins (see admin_guard.dart). Rules
+// cannot express "this update/delete would not remove the last admin of this
+// business" - that requires counting every /users doc with a given bizId,
+// and Security Rules cannot aggregate or run an unbounded query; a rule can
+// only `get()`/`exists()` a bounded number of specific document paths, never
+// "all documents matching a filter". FirebaseUserRepository.changeRole and
+// .removeUser read the user list and call checkKeepsAnAdmin immediately
+// before writing, but that read-then-write is not atomic with the write
+// itself (Transaction.get only accepts a single DocumentReference, not a
+// query), so a second admin being demoted concurrently on another device
+// could still race it. Closing this properly needs a Cloud Function
+// maintaining an atomic `adminCount` on the business document, or moving the
+// check server-side entirely - flagged, not attempted here: a rule cannot
+// fake an aggregate with a bounded get() without either being wrong (letting
+// the last admin be removed) or being so restrictive it blocks legitimate
+// role changes.
 // =============================================================================
 
 service cloud.firestore {
@@ -53,8 +103,41 @@ service cloud.firestore {
 
     // ---- helpers ------------------------------------------------------------
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Literal "is this uid the business id" check, with no document lookup.
+    // Correct ONLY where bizId is still guaranteed to be a real uid: the
+    // founding write of /businesses/{bizId} itself, and the one-time
+    // bootstrap write of its settings/config doc that happens in the same
+    // batch (see that rule's comment for why isAdmin cannot be used there).
+    // Everywhere else, membership is a stored fact looked up via isMember/
+    // isAdmin below, not something derivable from the uid.
     function isOwner(bizId) {
       return request.auth != null && request.auth.uid == bizId;
+    }
+
+    // Reads the caller's own membership doc. One extra read per rule
+    // evaluation - this is the real cost of moving from "uid == bizId" to
+    // roles, and it is unavoidable: there is no other way to learn a caller's
+    // bizId or role without trusting a client-supplied claim.
+    function callerDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // True if the signed-in user's own membership doc says they belong to
+    // this business. This replaces isOwner(bizId) as the base membership
+    // check - every collection still needs this, now via a lookup instead of
+    // a direct uid comparison.
+    function isMember(bizId) {
+      return isSignedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && callerDoc().bizId == bizId;
+    }
+
+    function isAdmin(bizId) {
+      return isMember(bizId) && callerDoc().role == 'admin';
     }
 
     // A locked payroll: lockedAt present and an actual timestamp.
@@ -93,17 +176,79 @@ service cloud.firestore {
              == resource.data.get('effectiveFrom', null);
     }
 
+    // ---- users: membership and role, top-level, not nested under a biz ----
+    //
+    // Deliberately outside /businesses/{bizId} - see FirestoreRefs.users's
+    // comment: at sign-in all that exists is a bare uid, and this collection
+    // is how it becomes a bizId and a role, so it cannot itself live under
+    // the business it is used to find.
+
+    match /users/{uid} {
+      // Reading your own document is how watchSession resolves bizId/role -
+      // must work with zero other documents existing yet (very first
+      // sign-in, right after signUpFirstAdmin's batch commits).
+      allow get: if isSignedIn() && request.auth.uid == uid;
+
+      // An admin may read any member of their own business, to render the
+      // Users screen. `list` is granted separately from `get` because
+      // watchUsers()/getUsers() runs a query, not a point read; Firestore
+      // evaluates a list rule against each candidate document the query
+      // could return, which is why FirebaseUserRepository's query already
+      // filters on `bizId == <the admin's own bizId>` - that filter is what
+      // lets Firestore verify this rule holds for every result without
+      // reading the whole collection.
+      allow get, list: if isAdmin(resource.data.bizId);
+
+      allow create: if isSignedIn() && (
+        // Case A - signUpFirstAdmin: bootstrapping a brand new business. The
+        // new doc's bizId must equal the caller's own uid (per
+        // FirebaseSessionRepository's comment: bizId is only ever a real uid
+        // for the account that founded it), the role must be admin, and no
+        // business may already exist at that id - otherwise this path could
+        // be replayed against an existing business. isAdmin cannot be used
+        // here: this account has no /users doc yet - that is the one being
+        // created - so there is nothing for isMember/isAdmin to look up.
+        (request.auth.uid == uid
+         && request.resource.data.bizId == request.auth.uid
+         && request.resource.data.role == 'admin'
+         && !exists(/databases/$(database)/documents/businesses/$(request.auth.uid)))
+        ||
+        // Case B - an existing admin adding a member via addUser. The Dart
+        // layer documents that addUser mints the new credential through a
+        // SECONDARY FirebaseApp and then writes this document through the
+        // PRIMARY, admin-authenticated Firestore instance - so request.auth
+        // here is still the ADMIN, not the new user, and the new document's
+        // id (`uid`, the path variable) will not equal request.auth.uid.
+        // isAdmin(bizId) is exactly "caller is an admin of this business",
+        // which is the right question regardless of whose uid is being
+        // created.
+        isAdmin(request.resource.data.bizId)
+      );
+
+      // changeRole/removeUser: admin of the same business only, and bizId
+      // itself can never move a user to another business. See the
+      // "last-admin invariant" KNOWN LIMITATION at the top of this file -
+      // rules cannot additionally prove this is not the last admin.
+      allow update: if isAdmin(resource.data.bizId)
+                    && request.resource.data.bizId == resource.data.bizId;
+
+      allow delete: if isAdmin(resource.data.bizId);
+    }
+
     // ---- the business document ---------------------------------------------
 
     match /businesses/{bizId} {
-      allow read: if isOwner(bizId);
+      // Reading the business name needs no special right - both roles see it.
+      allow read: if isMember(bizId);
 
-      // Created on first sign-in; ownerUid must be the creator.
+      // Created on first sign-in, in the same batch as the founder's own
+      // /users/{uid} doc; ownerUid must be the creator. isOwner, not isAdmin:
+      // this is the founding write, and bizId is still a literal uid here.
       allow create: if isOwner(bizId)
                     && request.resource.data.ownerUid == request.auth.uid;
 
-      // Ownership can never be transferred by an update.
-      allow update: if isOwner(bizId)
+      // Only an admin edits the business; ownership can never be transferred.
+      allow update: if isAdmin(bizId)
                     && request.resource.data.ownerUid == resource.data.ownerUid;
 
       // Deleting a business would orphan every subcollection silently.
@@ -112,20 +257,43 @@ service cloud.firestore {
       // ---- settings/config -------------------------------------------------
 
       match /settings/{settingsDoc} {
-        allow read, create, update: if isOwner(bizId);
+        // Both roles view policy - needed to render the register correctly.
+        allow read: if isMember(bizId);
+
+        // Normal path: an admin changes policy once membership exists.
+        // isAdmin(bizId) alone is not enough for the FIRST write, though:
+        // signUpFirstAdmin writes this doc in the SAME batch as /users/{uid}
+        // itself, and Firestore evaluates every write in a batch against the
+        // state from BEFORE the batch - the same reason the payroll-unlock
+        // limitation above holds. At that instant the new admin's own
+        // /users/{uid} doc is not yet visible to this rule, so isAdmin would
+        // wrongly deny the bootstrap write. isOwner(bizId) covers exactly
+        // that one case, scoped tightly with "no business exists yet" so it
+        // can never apply again after bootstrap (at which point isAdmin
+        // takes over, same reasoning as the /businesses/{bizId} create rule).
+        allow create: if isAdmin(bizId)
+                      || (isOwner(bizId)
+                          && !exists(/databases/$(database)/documents/businesses/$(bizId)));
+        allow update: if isAdmin(bizId);
         allow delete: if false;
       }
 
       // ---- workers and their append-only wages -----------------------------
 
       match /workers/{workerId} {
-        allow read, create, update: if isOwner(bizId);
+        // Both roles need worker names/codes on screen; canManageWorkers is
+        // admin-only.
+        allow read: if isMember(bizId);
+        allow create, update: if isAdmin(bizId);
         // Leaving sets exitDate + archived. Payroll history must survive.
         allow delete: if false;
 
         match /wages/{wageId} {
-          allow read, create: if isOwner(bizId);
-          allow update: if isOwner(bizId) && isWageCloseOnly();
+          // canViewWages is admin-only: unlike the parent worker doc, a
+          // normal user must never read a wage document, full stop.
+          allow read: if isAdmin(bizId);
+          allow create: if isAdmin(bizId);
+          allow update: if isAdmin(bizId) && isWageCloseOnly();
           // A deleted rate would silently re-price every past cycle it covered.
           allow delete: if false;
         }
@@ -139,38 +307,51 @@ service cloud.firestore {
       // allowed because "clear the mark" is a real action - an unmarked day is
       // meaningfully different from an absent one - and clearMark batches an
       // audit log alongside the delete.
+      //
+      // canViewAttendance is both roles; canMarkAttendance (which also covers
+      // backdating and unlocking a cycle - see Role.canMarkAttendance) is
+      // admin-only.
 
       match /attendance/{entryId} {
-        allow read, write: if isOwner(bizId);
+        allow read: if isMember(bizId);
+        allow write: if isAdmin(bizId);
       }
 
-      // ---- audit trails: append-only ---------------------------------------
+      // ---- audit trails: append-only, admin-only ---------------------------
+      //
+      // Neither log is covered by any normal-user capability - treated as
+      // admin-only end to end, not just for writes.
 
       match /attendance_log/{logId} {
-        allow read, create: if isOwner(bizId);
+        allow read, create: if isAdmin(bizId);
         allow update, delete: if false;
       }
 
       match /payroll_audit/{auditId} {
-        allow read, create: if isOwner(bizId);
+        allow read, create: if isAdmin(bizId);
         allow update, delete: if false;
       }
 
       // ---- holidays --------------------------------------------------------
+      // Same shape as settings: both roles view, only admin edits.
 
       match /holidays/{dateKey} {
-        allow read, write: if isOwner(bizId);
+        allow read: if isMember(bizId);
+        allow write: if isAdmin(bizId);
       }
 
       // ---- ledgers ---------------------------------------------------------
       // See the "ledger balances" limitation at the top of this file.
+      // canViewLedger is both roles; canRecordLedgerEntries is admin-only.
 
       match /ledgers/{partyId} {
-        allow read, create, update: if isOwner(bizId);
+        allow read: if isMember(bizId);
+        allow create, update: if isAdmin(bizId);
         allow delete: if false;
 
         match /entries/{entryId} {
-          allow read, create, delete: if isOwner(bizId);
+          allow read: if isMember(bizId);
+          allow create, delete: if isAdmin(bizId);
           // Editing an entry in place would desync the parent balance, which
           // only moves by increments. Correct with an opposing entry.
           allow update: if false;
@@ -178,19 +359,23 @@ service cloud.firestore {
       }
 
       // ---- payroll: the lock -----------------------------------------------
+      //
+      // canViewPayroll is admin-only: a normal user must never see payout
+      // figures, not even locked/historical ones - so unlike every other
+      // collection above, the READ here is isAdmin too, not isMember.
 
       match /payrolls/{payrollId} {
-        allow read: if isOwner(bizId);
-        allow create: if isOwner(bizId);
+        allow read: if isAdmin(bizId);
+        allow create: if isAdmin(bizId);
 
         // An unlocked result may be recomputed freely. A LOCKED one means
         // money changed hands, so the only write that touches it is an
         // unlock - which must clear lockedAt and carry a reason.
-        allow update: if isOwner(bizId)
+        allow update: if isAdmin(bizId)
                       && (!isLockedPayroll() || isUnlockWrite());
 
         // A locked cycle is the record of a payout; it is never removed.
-        allow delete: if isOwner(bizId) && !isLockedPayroll();
+        allow delete: if isAdmin(bizId) && !isLockedPayroll();
       }
     }
   }
