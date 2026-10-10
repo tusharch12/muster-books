@@ -2,6 +2,7 @@ import '../core/enums.dart';
 import '../core/roles.dart';
 import '../models/app_user.dart';
 import '../models/attendance_entry.dart';
+import '../models/bill.dart';
 import '../models/business_settings.dart';
 import '../models/ledger.dart';
 import '../models/payroll_result.dart';
@@ -271,7 +272,110 @@ abstract class LedgerRepository {
   });
 
   Future<void> addEntry(LedgerEntry entry);
+
+  /// Removes an entry outright, with no trace.
+  ///
+  /// **Only for entries that never needed to survive as evidence - a worker
+  /// advance, fine or deduction recorded by mistake.** Those remain exactly
+  /// as deletable as before; this method's behaviour for them is unchanged.
+  ///
+  /// It must **never** be reachable for a bill-backed entry - one whose
+  /// `refType == 'bill'`. The owner's decision is explicit: bills and
+  /// payments on a customer or supplier account may only be voided, never
+  /// deleted, once posted (see [voidEntry]). Deleting one would both erase
+  /// the audit trail the void mechanism exists to preserve and desync the
+  /// linked [Bill], which would still claim to be posted while its ledger
+  /// entry quietly vanished.
+  ///
+  /// This is written as a **documented contract, not a type-level split**,
+  /// deliberately: `deleteEntry` and `voidEntry` both operate on the same
+  /// `(partyId, entryId)` shape, and a worker-ledger entry and a bill-backed
+  /// entry are the same [LedgerEntry] type with no structural difference
+  /// between them other than `refType`. Splitting the *type* (a
+  /// `WorkerLedgerEntry` distinct from a `BilledLedgerEntry`) would ripple
+  /// into `watchEntries`/`getEntries`, the statement provider and every
+  /// screen that renders a mixed list of entry types, for a distinction that
+  /// is one string comparison. The sharper type-level split is not
+  /// recommended here; what **is** required is that the implementation
+  /// (Firestore and any fake) checks `refType != 'bill'` before deleting, and
+  /// that the security rules enforce the same refusal server-side - the same
+  /// two-layer requirement already called out for the balance invariant at
+  /// the top of `firestore.rules`.
   Future<void> deleteEntry(String partyId, String entryId);
+
+  /// Reverses a posted entry without deleting it - the only correction
+  /// available for a bill-backed entry (`refType == 'bill'`) once it exists,
+  /// per the owner's decision that billing entries are voided, never
+  /// deleted.
+  ///
+  /// **Admin-only**, on the same tier as [PayrollRepository.unlock]: both are
+  /// the legally-weighted reversal action for their feature, and both require
+  /// [reason] for the same audit reason - an unexplained reversal of money
+  /// already recorded as owed is exactly the kind of action this app has
+  /// chosen, everywhere else, to make expensive to do quietly. Enforcing
+  /// "admin-only" is the data layer's and the security rules' job, as with
+  /// every other role check in this file; this method's shape is chosen so
+  /// that enforcement is a `by`/caller-role check plus a required [reason],
+  /// not a convention a caller could skip.
+  ///
+  /// Must set [LedgerEntry.voidedAt]/`voidedBy`/`voidReason` and must cause
+  /// the voided entry to stop contributing to [LedgerParty.balance] - by
+  /// re-summing non-voided entries or applying the entry's inverse
+  /// `signedAmount`, see the forward-pointing note on [LedgerParty.balance]
+  /// for the tradeoff. If [entryId]'s `refType` is `'bill'`, the
+  /// implementation must also void the linked [Bill] in the same atomic
+  /// unit - see [BillRepository.voidBill] and [Bill]'s class doc comment for
+  /// why the two must never be allowed to disagree.
+  Future<void> voidEntry(
+    String partyId,
+    String entryId, {
+    required String by,
+    required String reason,
+  });
+}
+
+/// Posts and reads [Bill]s.
+///
+/// Kept as its own interface rather than folded into [LedgerRepository]
+/// because a bill is a different kind of object from a [LedgerEntry] - it has
+/// line items, a number, GST reference fields, and a lifecycle
+/// (post/void) of its own - even though creating one always posts exactly one
+/// [LedgerEntry] as a side effect. Folding bill methods into
+/// [LedgerRepository] would make that interface responsible for two
+/// documents with different shapes under one roof; keeping them separate
+/// mirrors how [WorkerRepository] and [AttendanceRepository] are already two
+/// interfaces even though [WorkerRepository.addWorker] atomically creates a
+/// [Wage] as a side effect, for exactly the same reason ("a worker can never
+/// exist without a rate" - the two documents are created together, but they
+/// are not the same kind of thing).
+abstract class BillRepository {
+  Stream<List<Bill>> watchBills(String partyId);
+  Future<List<Bill>> getBills(String partyId);
+  Future<Bill?> getBill(String id);
+
+  /// Creates [bill] and, in the same atomic unit, posts the [LedgerEntry] it
+  /// backs - type `LedgerEntryType.bill`, `refType: 'bill'`,
+  /// `refId: bill.id`, `amount: bill.total`, direction resolved by
+  /// `LedgerEntryType.bill.directionFor(party)`. Per the owner's decision,
+  /// this is called directly by a normal user as well as an admin, and posts
+  /// immediately - there is no draft state and no separate review step.
+  /// Returns the new bill's id.
+  ///
+  /// [billNumber] is claimed by the implementation, not passed in - see
+  /// [Bill.billNumber]'s doc comment for how provisional that counter still
+  /// is.
+  Future<String> createBill(Bill bill);
+
+  /// Reverses [id] without deleting it, and voids its linked [LedgerEntry] in
+  /// the same atomic unit. **Admin-only**, requires [reason], on the same
+  /// terms as [LedgerRepository.voidEntry] - see that method's doc comment;
+  /// the two must be implemented as one transaction, never two calls a caller
+  /// could leave half-finished.
+  Future<void> voidBill(
+    String id, {
+    required String by,
+    required String reason,
+  });
 }
 
 abstract class PayrollRepository {

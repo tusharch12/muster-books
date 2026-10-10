@@ -168,19 +168,27 @@ void main() {
   // the supplier branch, silently.
   // --------------------------------------------------------------------------
   group('a party type the enum does not have yet', () {
-    test('payment gives any non-worker party the supplier direction', () {
+    test('TRIPWIRE RESOLVED: customer is here, and directionFor is now an '
+        'exhaustive switch over party too, not an if/else', () {
       expect(
         LedgerPartyType.values,
-        hasLength(2),
-        reason: 'TRIPWIRE. LedgerEntryType.directionFor implements payment as '
-            '`party == LedgerPartyType.worker ? credit : debit`. That is an '
-            'if/else, not an exhaustive switch, so a third party type - a '
-            'contractor, a labour subcontractor, a customer for the billing '
-            'feature - would be signed like a supplier with no compile error '
-            'and no test failure. If you are here because you added one: '
-            'decide that type\'s payment direction explicitly in '
-            'lib/src/core/enums.dart and extend ledger_sign_test.dart, then '
-            'update this count.',
+        hasLength(3),
+        reason: 'This count used to be the tripwire for a payment-only '
+            'if/else (`party == worker ? credit : debit`) that would have '
+            'silently signed a new party type like a supplier. That if/else '
+            'is gone - directionFor (lib/src/core/enums.dart) is now a switch '
+            'on `this` whose every arm itself switches on `party` with no '
+            'default, for every one of the six entry types, not just '
+            'payment. So adding LedgerPartyType.customer did not compile '
+            'until bill, payment AND credit were each told explicitly what '
+            'a customer account does - see directionFor\'s doc comment and '
+            'test/ledger_sign_test.dart\'s "three-way divergence on payment" '
+            'and "sign convention for a bill is party-dependent" groups for '
+            'what was decided. If you are here because you added a FOURTH '
+            'party type: the switch will already have forced you to decide '
+            'every arm before this test file even ran, so update this count '
+            'to match and extend the two test files above rather than '
+            'treating a passing compile as proof the direction is right.',
       );
     });
 

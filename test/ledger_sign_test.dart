@@ -152,5 +152,129 @@ void main() {
       expect(supplier, isNot(contains(LedgerEntryType.fine)));
       expect(supplier, isNot(contains(LedgerEntryType.deduction)));
     });
+
+    test('a customer account offers the same entry types as a supplier, by '
+        'name - the direction is what differs', () {
+      final customer = LedgerEntryType.forParty(LedgerPartyType.customer);
+      expect(customer, [
+        LedgerEntryType.bill,
+        LedgerEntryType.payment,
+        LedgerEntryType.credit,
+      ]);
+      expect(customer, isNot(contains(LedgerEntryType.advance)));
+      expect(customer, isNot(contains(LedgerEntryType.fine)));
+      expect(customer, isNot(contains(LedgerEntryType.deduction)));
+    });
+  });
+
+  group('customer account', () {
+    const customer = LedgerPartyType.customer;
+
+    test('a sales invoice makes the customer owe the business', () {
+      final b = balanceOf([entryOf(LedgerEntryType.bill, 10620, customer)]);
+      expect(b, 10620);
+      expect(b, greaterThan(0), reason: 'positive means they owe us');
+    });
+
+    test('a receipt reduces what the customer owes', () {
+      expect(
+        balanceOf([
+          entryOf(LedgerEntryType.bill, 10620, customer),
+          entryOf(LedgerEntryType.payment, 5000, customer),
+        ]),
+        5620,
+      );
+    });
+
+    test('a credit note issued to the customer reduces what they owe', () {
+      expect(
+        balanceOf([
+          entryOf(LedgerEntryType.bill, 10620, customer),
+          entryOf(LedgerEntryType.payment, 5000, customer),
+          entryOf(LedgerEntryType.credit, 1180, customer),
+        ]),
+        4440,
+      );
+    });
+
+    test('a deposit with no invoice yet leaves the business owing the '
+        'customer', () {
+      final b = balanceOf([entryOf(LedgerEntryType.payment, 5000, customer)]);
+      expect(b, -5000, reason: 'negative means we owe them');
+    });
+  });
+
+  group('the sign convention for a bill is party-dependent, not fixed', () {
+    test('a sales invoice to a customer and a bill from a supplier move '
+        'opposite ways for the same rupee amount', () {
+      final toCustomer =
+          LedgerEntryType.bill.directionFor(LedgerPartyType.customer);
+      final fromSupplier =
+          LedgerEntryType.bill.directionFor(LedgerPartyType.supplier);
+
+      expect(toCustomer, LedgerDirection.debit);
+      expect(fromSupplier, LedgerDirection.credit);
+      expect(toCustomer, isNot(fromSupplier));
+
+      expect(
+        balanceOf([entryOf(LedgerEntryType.bill, 10620, LedgerPartyType.customer)]),
+        10620,
+      );
+      expect(
+        balanceOf([entryOf(LedgerEntryType.bill, 10620, LedgerPartyType.supplier)]),
+        -10620,
+      );
+    });
+
+    test('a credit note is the mirror of bill for the same reason', () {
+      expect(
+        LedgerEntryType.credit.directionFor(LedgerPartyType.customer),
+        LedgerDirection.credit,
+      );
+      expect(
+        LedgerEntryType.credit.directionFor(LedgerPartyType.supplier),
+        LedgerDirection.debit,
+      );
+    });
+  });
+
+  group('the three-way divergence on payment', () {
+    test('worker, supplier and customer payment are not all the same '
+        'direction, and worker/customer agree while supplier disagrees', () {
+      final toWorker =
+          LedgerEntryType.payment.directionFor(LedgerPartyType.worker);
+      final toSupplier =
+          LedgerEntryType.payment.directionFor(LedgerPartyType.supplier);
+      final toCustomer =
+          LedgerEntryType.payment.directionFor(LedgerPartyType.customer);
+
+      expect(toWorker, LedgerDirection.credit);
+      expect(toSupplier, LedgerDirection.debit);
+      expect(toCustomer, LedgerDirection.credit);
+
+      expect(
+        toCustomer,
+        toWorker,
+        reason: 'a customer paying us and a worker repaying us are both '
+            'money coming in, so both are credit',
+      );
+      expect(
+        toCustomer,
+        isNot(toSupplier),
+        reason: 'paying a supplier is money going out, the opposite of a '
+            'customer receipt - this is the exact three-way divergence '
+            'defaultDirection could never have expressed as one fixed value',
+      );
+    });
+  });
+
+  group('every (entryType, partyType) pair has an answer', () {
+    test('directionFor is total over the full cross product', () {
+      for (final type in LedgerEntryType.values) {
+        for (final party in LedgerPartyType.values) {
+          expect(type.directionFor(party), isA<LedgerDirection>());
+        }
+      }
+    });
   });
 }

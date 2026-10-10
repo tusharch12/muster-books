@@ -107,23 +107,82 @@ enum Role {
         Role.user => true,
       };
 
-  /// Record a ledger entry - an advance, a fine, a deduction or a payment.
-  /// Writing to the ledger is handing out or taking in cash.
+  /// Record a **worker-ledger** entry - an advance, a fine, a deduction, or a
+  /// worker's repayment. Writing to a worker's account is handing out or
+  /// taking in cash against their wages, which the owner has kept
+  /// admin-only.
+  ///
+  /// **Narrowed by the customer/billing rollout.** This getter used to read
+  /// as "record a ledger entry" with no further qualification, which was
+  /// fine while `worker` and `supplier` were the only party types and
+  /// `canCreateBills` did nothing. Billing is now confirmed, and the owner's
+  /// decision is that a normal user posts bills and payments on a customer
+  /// or supplier account directly - see [canCreateBills]. If this getter
+  /// still meant "the ledger" in general, those two facts would contradict
+  /// each other on every customer/supplier screen. They do not, because this
+  /// getter's scope is now explicitly the worker ledger only: advances,
+  /// fines, deductions and a worker's own repayment. Posting to a customer or
+  /// supplier account - a `bill`, a `payment`, or a `credit` entry on either
+  /// of those two [LedgerPartyType]s - is governed by [canCreateBills]
+  /// instead, not by this getter. A screen must pick the capability that
+  /// matches the party type it is looking at; neither getter alone answers
+  /// "can this person touch the ledger."
   bool get canRecordLedgerEntries => switch (this) {
         Role.admin => true,
         Role.user => false,
       };
 
-  /// Raise a bill.
+  /// Create and post a bill, and record a payment or credit note, on a
+  /// **customer or supplier** account. Does not cover the worker ledger -
+  /// see [canRecordLedgerEntries] - and does not cover voiding anything -
+  /// see [canVoidLedgerEntries].
   ///
-  /// **Reserved.** Billing is not built, so nothing reads this yet; it is
-  /// here so the billing screens can gate on a capability that already
-  /// exists instead of the matrix being reopened when they land. It is
-  /// `false` for [Role.user] today: the owner's design gives normal users
-  /// bill creation, but granting a permission before anything enforces it
-  /// would be a permission nobody has reviewed against real screens. Flipping
-  /// this one line is the entire change when billing ships.
+  /// **This is where the `canCreateBills` / `canRecordLedgerEntries`
+  /// contradiction flagged before billing was confirmed gets resolved.**
+  /// Posting a bill or a payment on a customer or supplier account genuinely
+  /// is "writing to the ledger" - the same sentence `canRecordLedgerEntries`
+  /// uses to justify being admin-only. The owner's confirmed decision breaks
+  /// that tie explicitly: a normal user posts bills and payments on
+  /// customer/supplier accounts directly, with no review step, while still
+  /// never touching a worker's advance/fine/deduction sheet. So this getter
+  /// is widened to `true` for [Role.user] - no longer reserved - and
+  /// `canRecordLedgerEntries`'s scope is narrowed in its own doc comment to
+  /// match, rather than adding a same-valued third capability
+  /// (`canReceivePayments`) that would always agree with this one in
+  /// practice: the owner never asked for "may create a bill but may not
+  /// record the payment on it", so a split capability would add surface area
+  /// with no decision it actually represents. If that asymmetry is ever
+  /// wanted, split it then.
+  ///
+  /// One caveat the Dart layer cannot fix on its own: as of this rollout,
+  /// `firestore.rules` still resolves access from `request.auth.uid ==
+  /// bizId` alone and has no role-aware match block, so this capability is
+  /// presently enforced client-side only. See `docs/billing-discussion.md`
+  /// section 3.5 for the detail; the admin-only capabilities below
+  /// ([canManageUsers] etc.) carry the same caveat today and are not new risk
+  /// introduced by this change.
   bool get canCreateBills => switch (this) {
+        Role.admin => true,
+        Role.user => true,
+      };
+
+  /// Void a posted bill or payment on a customer or supplier account, or a
+  /// bill-backed [LedgerEntry] directly.
+  ///
+  /// **Always admin-only, with no [Role.user] case to widen later without a
+  /// fresh product decision.** This sits on the same tier as
+  /// [canManagePayrollPolicy] and `PayrollRepository.unlock`: voiding a
+  /// posted bill or payment is the legally-weighted reversal action for
+  /// billing, exactly as unlocking a cycle is for payroll, and the owner's
+  /// decision for both is the same - a normal user may do the everyday
+  /// action ([canCreateBills] for posting, [canMarkAttendance] for marking)
+  /// but never the reversal. Deliberately a capability of its own rather than
+  /// folded into [canCreateBills], because "may post" and "may reverse what
+  /// was posted" are a real asymmetry here - unlike the
+  /// `canCreateBills`/payment-recording question above, the owner's decision
+  /// (6 in the billing brief) draws this line explicitly, so the getters
+  /// should too.
+  bool get canVoidLedgerEntries => switch (this) {
         Role.admin => true,
         Role.user => false,
       };

@@ -21,12 +21,14 @@ void main() {
       expect(r.canViewLedger, isTrue);
       expect(r.canRecordLedgerEntries, isTrue);
       expect(r.canCreateBills, isTrue);
+      expect(r.canVoidLedgerEntries, isTrue);
       expect(r.canManagePayrollPolicy, isTrue);
       expect(r.canManageUsers, isTrue);
     });
   });
 
-  group('normal user reads attendance and the ledger, and nothing else', () {
+  group('normal user reads attendance and the ledger, posts billing, and '
+      'nothing else', () {
     const r = Role.user;
 
     test('may read', () {
@@ -40,15 +42,21 @@ void main() {
       expect(r.canViewPayroll, isFalse);
     });
 
-    test('may not manage workers, the ledger, policy or users', () {
+    test('may not manage workers, the worker ledger, policy or users', () {
       expect(r.canManageWorkers, isFalse);
       expect(r.canRecordLedgerEntries, isFalse);
       expect(r.canManagePayrollPolicy, isFalse);
       expect(r.canManageUsers, isFalse);
     });
 
-    test('bill creation is reserved and off until billing ships', () {
-      expect(r.canCreateBills, isFalse);
+    test('may create and post bills and payments on a customer or supplier '
+        'account, now that billing is confirmed', () {
+      expect(r.canCreateBills, isTrue);
+    });
+
+    test('may never void a posted bill or payment, even one they posted '
+        'themselves', () {
+      expect(r.canVoidLedgerEntries, isFalse);
     });
   });
 

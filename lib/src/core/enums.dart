@@ -92,10 +92,20 @@ enum LedgerDirection {
 }
 
 /// Who a ledger account belongs to. Attendance payouts use [worker] today;
-/// the supplier-accounts feature reuses the same engine with [supplier].
+/// the supplier-accounts feature reuses the same engine with [supplier]; and
+/// confirmed customer billing reuses it a third time with [customer].
+///
+/// Every exhaustive switch over this enum in [LedgerEntryType] - `directionFor`
+/// and `forParty` - had to be told explicitly what [customer] means before it
+/// would compile again. That is not busywork: see `directionFor`'s doc
+/// comment for the worked-through reasoning, in particular the three-way
+/// divergence on `payment`, which is exactly the class of bug this enum's
+/// exhaustive-switch pattern exists to catch at compile time instead of in
+/// production.
 enum LedgerPartyType {
   worker('worker'),
-  supplier('supplier');
+  supplier('supplier'),
+  customer('customer');
 
   const LedgerPartyType(this.code);
 
@@ -133,7 +143,23 @@ enum LedgerEntryType {
   /// convention that a positive balance means the party owes the business.
   ///
   ///  * An advance, fine or deduction always increases what a party owes us.
-  ///  * A bill received means we owe them, so it goes the other way.
+  ///    [forParty] never offers these three to a [LedgerPartyType.customer]
+  ///    account, so their customer arm below is unreachable in practice -
+  ///    it exists only because this switch must answer for every party, and
+  ///    it keeps the same debit direction as the other two party types so
+  ///    there is nothing surprising if it is ever read anyway.
+  ///  * **A bill is "a charge posted to this account", and which way that
+  ///    moves the balance depends on who is being charged, not on the word
+  ///    "bill".** A bill *received* from a supplier means we owe them more,
+  ///    which is a credit (the balance moves negative). A bill *raised on* a
+  ///    customer - a sales invoice - means they owe us more, which is a
+  ///    debit: the **same** direction as an advance, because both describe
+  ///    the business being owed more. `bill` is therefore party-dependent
+  ///    the moment [LedgerPartyType.customer] exists, which is new - before
+  ///    now every party that could receive a `bill` entry (just [worker] and
+  ///    [supplier]) happened to owe the business less when billed, so the
+  ///    direction looked fixed. It never was; there was just no party yet
+  ///    that proved it.
   ///  * **Payment depends on the party, and the direction of the cash is
   ///    opposite in the two cases.** A worker `payment` records cash the
   ///    *worker hands back* to settle an advance, which reduces what they
@@ -143,50 +169,123 @@ enum LedgerEntryType {
   ///    direction. Any code that reads a worker's ledger must treat
   ///    `payment` as money coming in, not going out - see the bug this
   ///    caused once in `lib/src/providers/real_payroll_source.dart`.
-  ///  * A credit note reduces what we owe, so it moves toward positive.
+  ///
+  ///    A customer `payment` records cash the *customer hands us* to settle
+  ///    an invoice - money coming in, exactly like a worker repaying an
+  ///    advance - so **customer `payment` is the same direction as worker
+  ///    `payment` (both credit) and the opposite of supplier `payment`
+  ///    (debit)**. That is a genuine three-way divergence on one entry type,
+  ///    not a two-way one, and it is exactly the shape of bug
+  ///    `defaultDirection` used to be: a single fixed answer that is right
+  ///    for some parties and silently wrong for others. Pinned in
+  ///    `test/ledger_sign_test.dart`.
+  ///  * A credit note reduces what is owed, so it is the mirror of `bill`:
+  ///    received from a supplier it reduces what we owe them (debit, moves
+  ///    the negative balance toward zero); issued to a customer it reduces
+  ///    what they owe us (credit, moves the positive balance toward zero).
+  ///    Same reasoning as `bill`, opposite entries.
   ///
   /// Structured as a switch on [this] whose every arm itself switches on
   /// [party] with no `default` - deliberately, so this cannot compile by
-  /// accident. Today `advance`/`fine`/`deduction`/`bill`/`credit` happen to
-  /// answer the same way for both known party types and only `payment`
-  /// differs, but that is a coincidence of there being exactly two party
-  /// types, not a property of the entry type. The moment a third
-  /// [LedgerPartyType] value exists, every inner switch below fails to
-  /// compile until it has been told explicitly what that party type does -
-  /// there is no silent fallback to "whatever supplier does", which is
-  /// exactly the shape of bug `defaultDirection` was.
+  /// accident. Before [LedgerPartyType.customer] existed,
+  /// `advance`/`fine`/`deduction`/`bill`/`credit` happened to answer the same
+  /// way for both known party types and only `payment` differed, but that was
+  /// a coincidence of there being exactly two party types, not a property of
+  /// the entry type - adding `customer` is the proof: `bill` and `credit`
+  /// turn out to be party-dependent too, and only the compiler error on every
+  /// inner switch below forced that to be decided explicitly instead of
+  /// discovered on a customer's statement. There is no silent fallback to
+  /// "whatever supplier does", which is exactly the shape of bug
+  /// `defaultDirection` was.
   LedgerDirection directionFor(LedgerPartyType party) => switch (this) {
         advance => switch (party) {
             LedgerPartyType.worker => LedgerDirection.debit,
             LedgerPartyType.supplier => LedgerDirection.debit,
+            LedgerPartyType.customer => LedgerDirection.debit,
           },
         fine => switch (party) {
             LedgerPartyType.worker => LedgerDirection.debit,
             LedgerPartyType.supplier => LedgerDirection.debit,
+            LedgerPartyType.customer => LedgerDirection.debit,
           },
         deduction => switch (party) {
             LedgerPartyType.worker => LedgerDirection.debit,
             LedgerPartyType.supplier => LedgerDirection.debit,
+            LedgerPartyType.customer => LedgerDirection.debit,
           },
         payment => switch (party) {
             LedgerPartyType.worker => LedgerDirection.credit,
             LedgerPartyType.supplier => LedgerDirection.debit,
+            LedgerPartyType.customer => LedgerDirection.credit,
           },
         bill => switch (party) {
             LedgerPartyType.worker => LedgerDirection.credit,
             LedgerPartyType.supplier => LedgerDirection.credit,
+            LedgerPartyType.customer => LedgerDirection.debit,
           },
         credit => switch (party) {
             LedgerPartyType.worker => LedgerDirection.debit,
             LedgerPartyType.supplier => LedgerDirection.debit,
+            LedgerPartyType.customer => LedgerDirection.credit,
           },
       };
 
+  /// Which entry types a given party's account may use.
+  ///
+  /// [LedgerPartyType.customer] reuses [bill] rather than a separate
+  /// "invoice" entry type - "a charge posted to this account" already
+  /// describes a sales invoice to a customer exactly as well as a purchase
+  /// bill from a supplier. The distinction between "I billed them" and "they
+  /// billed me" is carried entirely by [LedgerPartyType] and resolved through
+  /// [directionFor], not by a second enum value that would just duplicate
+  /// that information under a different name.
   static List<LedgerEntryType> forParty(LedgerPartyType party) =>
       switch (party) {
         LedgerPartyType.worker => [advance, fine, deduction, payment],
         LedgerPartyType.supplier => [bill, payment, credit],
+        LedgerPartyType.customer => [bill, payment, credit],
       };
+}
+
+/// How money physically moved on a ledger payment or bill.
+///
+/// Structured rather than free text, on the owner's explicit request, because
+/// a shop owner's real question is "how much did I receive by UPI this
+/// month" against a bank statement - a question a sentence inside
+/// [LedgerEntry.note] cannot answer reliably ("UPI 500 from Ramesh" and "paid
+/// by Ramesh, UPI" do not group together without a human reading every row).
+/// [LedgerEntry.note] still exists alongside this for the free-text
+/// reference a mode cannot carry - a transaction id, a cheque number, a
+/// reason.
+///
+/// Nullable on [LedgerEntry] because only `payment` (and, now, `bill`,
+/// `credit`) entries have a real-world payment mode; an advance, a fine or a
+/// deduction never involved physical money moving in a particular way at the
+/// time it was recorded, so forcing a mode on them would mean inventing one.
+enum PaymentMode {
+  cash('cash', 'Cash'),
+  upi('upi', 'UPI'),
+  bank('bank', 'Bank transfer'),
+  cheque('cheque', 'Cheque');
+
+  const PaymentMode(this.code, this.label);
+
+  final String code;
+  final String label;
+
+  /// Resolves a stored [code], **throwing** on anything unrecognised.
+  ///
+  /// This is the opposite failure mode from [Role.fromCode] on purpose. A
+  /// role fails closed because guessing wrong there can expose payroll to the
+  /// wrong person. A payment mode has no access-control consequence - it is a
+  /// reconciliation label - so the dangerous failure here is the quiet one: a
+  /// corrupt or future `code` silently miscategorised as, say, `cash` would
+  /// misstate the "received by UPI this month" total the field exists to
+  /// support, and nobody would notice until the bank statement did not match.
+  /// Throwing surfaces that loudly, the same way the other `fromCode` helpers
+  /// in this file that are not security-sensitive already do.
+  static PaymentMode fromCode(String code) =>
+      PaymentMode.values.firstWhere((m) => m.code == code);
 }
 
 /// How the per-day value of a monthly salary is derived.
