@@ -90,10 +90,29 @@ void main() {
     expect(find.text('Suppliers'), findsOneWidget);
     await tester.tap(find.text('Suppliers'));
     await _settle(tester);
+    expect(find.text('Total payable'), findsOneWidget);
     expect(find.text('Sharma Hardware'), findsOneWidget);
     await tester.tap(find.text('Sharma Hardware'));
     await _settle(tester);
-    expect(find.text('Add entry'), findsOneWidget);
+    // The three-tab Bills/Deposits/Ledger container, not a bare statement -
+    // see `PartyDetailScreen`.
+    expect(find.text('Bills'), findsWidgets);
+    expect(find.text('Deposits'), findsWidgets);
+    expect(find.text('New bill'), findsOneWidget);
+    await tester.tap(find.text('Ledger').last);
+    await _settle(tester);
+    expect(find.text('Bill received'), findsWidgets);
+    await tester.pageBack();
+    await _settle(tester);
+
+    // Customers, and the receivables dashboard
+    await tester.tap(find.text('Customers'));
+    await _settle(tester);
+    expect(find.text('Total receivable'), findsOneWidget);
+    expect(find.text('Rao Construction'), findsOneWidget);
+    await tester.tap(find.text('Rao Construction'));
+    await _settle(tester);
+    expect(find.text('Bills'), findsOneWidget);
     await tester.pageBack();
     await _settle(tester);
 

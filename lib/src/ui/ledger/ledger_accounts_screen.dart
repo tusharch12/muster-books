@@ -9,11 +9,18 @@ import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
 import 'ledger_screen.dart';
+import 'party_detail_screen.dart';
 
-/// Account list, one tab per [LedgerPartyType].
+/// Account list, one segment per [LedgerPartyType] - worker, supplier, and
+/// now customer.
 ///
-/// The supplier tab is the same code as the worker tab with a different enum
-/// value - which is the whole point of building the ledger generically.
+/// The supplier and customer segments are the same code with a different
+/// enum value, which is the whole point of building the ledger generically
+/// - and both get the receivable/payable hero banner from the approved
+/// dashboard design; workers do not, because there is no single "total"
+/// figure an owner checks across every worker's advance account the way
+/// they check one supplier's or one customer's (see
+/// [LedgerVocabulary.totalLabel]'s doc comment).
 class LedgerAccountsScreen extends ConsumerStatefulWidget {
   const LedgerAccountsScreen({super.key});
 
@@ -30,16 +37,27 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
     final vocab = ref.watch(ledgerVocabularyProvider(_type));
     final partiesAsync = ref.watch(ledgerPartiesProvider(_type));
     final symbol = ref.watch(currencySymbolProvider);
-    final canRecord = ref.watch(roleProvider).canRecordLedgerEntries;
+    final isWorker = _type == LedgerPartyType.worker;
+    // Adding a new supplier or customer party is a prerequisite of billing
+    // them, not a worker-ledger write, so it rides on `canCreateBills` - the
+    // same capability that lets a normal user post a bill or payment on that
+    // account once it exists - rather than `canRecordLedgerEntries`, whose
+    // scope is now the worker ledger only (see that getter's doc comment in
+    // `core/roles.dart`).
+    final canAddParty = !isWorker && ref.watch(roleProvider).canCreateBills;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ledger')),
-      floatingActionButton: _type == LedgerPartyType.supplier && canRecord
+      floatingActionButton: canAddParty
           ? FloatingActionButton.extended(
-              heroTag: 'fab-add-supplier',
-              onPressed: _addSupplier,
-              icon: const Icon(Icons.add_business_outlined),
-              label: const Text('Add supplier'),
+              heroTag: 'fab-add-party',
+              onPressed: _addParty,
+              icon: Icon(
+                _type == LedgerPartyType.supplier
+                    ? Icons.add_business_outlined
+                    : Icons.person_add_alt_outlined,
+              ),
+              label: Text('Add ${vocab.partyNoun}'),
             )
           : null,
       body: Column(
@@ -58,12 +76,19 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
                   icon: Icon(Icons.local_shipping_outlined),
                   label: Text('Suppliers'),
                 ),
+                ButtonSegment(
+                  value: LedgerPartyType.customer,
+                  icon: Icon(Icons.storefront_outlined),
+                  label: Text('Customers'),
+                ),
               ],
               selected: {_type},
               showSelectedIcon: false,
               onSelectionChanged: (s) => setState(() => _type = s.first),
             ),
           ),
+          if (!isWorker)
+            _TotalBanner(type: _type, vocab: vocab, symbol: symbol),
           Expanded(
             child: switch (partiesAsync) {
               AsyncError(:final error) => ErrorState(
@@ -94,17 +119,18 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
     );
   }
 
-  Future<void> _addSupplier() async {
+  Future<void> _addParty() async {
+    final vocab = ref.read(ledgerVocabularyProvider(_type));
     final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Add supplier'),
+        title: Text('Add ${vocab.partyNoun}'),
         content: TextField(
           controller: controller,
           autofocus: true,
           textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(labelText: 'Supplier name'),
+          decoration: InputDecoration(labelText: '${vocab.partyNounCapital} name'),
         ),
         actions: [
           TextButton(
@@ -120,7 +146,73 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
     );
     controller.dispose();
     if (name == null || name.isEmpty) return;
-    await ref.read(ledgerControllerProvider).addSupplier(name);
+    await ref.read(ledgerControllerProvider).addParty(type: _type, name: name);
+  }
+}
+
+/// The dashboard hero banner from the approved design - "Total receivable"
+/// above the customer list, "Total payable" above the supplier list - summed
+/// across every account of that type, including voided entries' absence and
+/// credit notes, because it is read straight off each party's own
+/// [LedgerParty.balance] cache, which already excludes the one and includes
+/// the other.
+class _TotalBanner extends StatelessWidget {
+  const _TotalBanner({required this.type, required this.vocab, required this.symbol});
+
+  final LedgerPartyType type;
+  final LedgerVocabulary vocab;
+  final String symbol;
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer(
+      builder: (context, ref, _) {
+        final parties = ref.watch(ledgerPartiesProvider(type)).valueOrNull ??
+            const <LedgerParty>[];
+        // A supplier's negative balance is what the business owes; a
+        // customer's positive balance is what they owe - either way, the
+        // headline figure is "money not yet settled", so this takes the
+        // absolute value of each account rather than letting them cancel out
+        // across different parties.
+        final total =
+            parties.fold(0.0, (sum, p) => sum + p.balance.abs());
+        final scheme = Theme.of(context).colorScheme;
+        final text = Theme.of(context).textTheme;
+
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                vocab.totalLabel,
+                style: text.labelLarge?.copyWith(color: scheme.onPrimaryContainer),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                Fmt.money(total, symbol),
+                style: text.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onPrimaryContainer,
+                  fontFamily: 'IBM Plex Mono',
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                '${parties.length} ${parties.length == 1 ? vocab.partyNoun : '${vocab.partyNoun}s'}',
+                style: text.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }
 
@@ -143,12 +235,17 @@ class _PartyTile extends StatelessWidget {
     final settled = party.balance.abs() < 0.5;
 
     return ListTile(
+      // A worker's advance account opens straight into the statement - there
+      // is nothing to bill a worker for. A supplier or customer opens the
+      // three-tab Bills/Payments/Ledger container instead.
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => LedgerScreen(
-            partyId: party.id,
-            partyType: party.partyType,
-          ),
+          builder: (_) => vocab.isWorker
+              ? LedgerScreen(partyId: party.id, partyType: party.partyType)
+              : PartyDetailScreen(
+                  partyId: party.id,
+                  partyType: party.partyType,
+                ),
         ),
       ),
       leading: CircleAvatar(

@@ -12,25 +12,43 @@ import '../common/formatters.dart';
 ///
 /// Every label comes from [LedgerVocabulary], so the same sheet serves worker
 /// advances and supplier bills without a single `if (worker)` in the layout.
+///
+/// [allowedTypes] narrows the choice chips below [LedgerVocabulary.entryTypes]
+/// - the customer/supplier "Payments" tab opens this with only `payment` and
+/// `credit` offered, because raising a `bill` from here would mean typing one
+/// flat amount with no line items, which is not how [CreateBillScreen] builds
+/// one. Defaults to every type the party type allows, which is what the
+/// worker ledger (advance/fine/deduction/payment) and a bare `Add entry`
+/// affordance still want.
 Future<void> showLedgerEntrySheet(
   BuildContext context, {
   required String partyId,
   required LedgerPartyType partyType,
+  List<LedgerEntryType>? allowedTypes,
 }) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (_) => _LedgerEntrySheet(partyId: partyId, partyType: partyType),
+    builder: (_) => _LedgerEntrySheet(
+      partyId: partyId,
+      partyType: partyType,
+      allowedTypes: allowedTypes,
+    ),
   );
 }
 
 class _LedgerEntrySheet extends ConsumerStatefulWidget {
-  const _LedgerEntrySheet({required this.partyId, required this.partyType});
+  const _LedgerEntrySheet({
+    required this.partyId,
+    required this.partyType,
+    this.allowedTypes,
+  });
 
   final String partyId;
   final LedgerPartyType partyType;
+  final List<LedgerEntryType>? allowedTypes;
 
   @override
   ConsumerState<_LedgerEntrySheet> createState() => _LedgerEntrySheetState();
@@ -40,15 +58,18 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
   final _formKey = GlobalKey<FormState>();
   final _amount = TextEditingController();
   final _note = TextEditingController();
+  late List<LedgerEntryType> _types;
   late LedgerEntryType _type;
   late LedgerDirection _direction;
+  PaymentMode? _paymentMode;
   DateTime _date = dateOnly(DateTime.now());
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _type = LedgerEntryType.forParty(widget.partyType).first;
+    _types = widget.allowedTypes ?? LedgerEntryType.forParty(widget.partyType);
+    _type = _types.first;
     _direction = _type.directionFor(widget.partyType);
   }
 
@@ -59,8 +80,15 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
     super.dispose();
   }
 
+  /// A payment mode is required exactly when [_type] is
+  /// [LedgerEntryType.payment] - see [PaymentMode]'s class doc comment. An
+  /// advance, fine or deduction never had one; a credit note is a paper
+  /// adjustment, not cash moving, so it carries no mode either.
+  bool get _needsPaymentMode => _type == LedgerEntryType.payment;
+
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_needsPaymentMode && _paymentMode == null) return;
     setState(() => _saving = true);
     try {
       await ref.read(ledgerControllerProvider).addEntry(
@@ -71,6 +99,7 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
             date: _date,
             direction: _direction,
             note: _note.text,
+            paymentMode: _needsPaymentMode ? _paymentMode : null,
           );
       if (mounted) Navigator.of(context).pop();
     } finally {
@@ -105,13 +134,16 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  for (final t in vocab.entryTypes)
+                  for (final t in _types)
                     ChoiceChip(
-                      label: Text(t.label),
+                      label: Text(
+                        t == LedgerEntryType.bill ? vocab.billLabel : t.label,
+                      ),
                       selected: _type == t,
                       onSelected: (_) => setState(() {
                         _type = t;
                         _direction = t.directionFor(widget.partyType);
+                        if (!_needsPaymentMode) _paymentMode = null;
                       }),
                     ),
                 ],
@@ -178,6 +210,20 @@ class _LedgerEntrySheetState extends ConsumerState<_LedgerEntrySheet> {
                 onSelectionChanged: (s) =>
                     setState(() => _direction = s.first),
               ),
+              if (_needsPaymentMode) ...[
+                const SizedBox(height: 14),
+                DropdownButtonFormField<PaymentMode>(
+                  initialValue: _paymentMode,
+                  decoration: const InputDecoration(labelText: 'Payment mode'),
+                  items: [
+                    for (final mode in PaymentMode.values)
+                      DropdownMenuItem(value: mode, child: Text(mode.label)),
+                  ],
+                  onChanged: (mode) => setState(() => _paymentMode = mode),
+                  validator: (value) =>
+                      value == null ? 'How did the money move?' : null,
+                ),
+              ],
               const SizedBox(height: 14),
               TextFormField(
                 controller: _note,

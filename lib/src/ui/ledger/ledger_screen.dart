@@ -10,12 +10,17 @@ import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
 import 'ledger_entry_sheet.dart';
+import 'void_dialog.dart';
 
-/// A running statement for one ledger account.
+/// A running statement for one ledger account, as a full screen with its own
+/// app bar and "Add entry" FAB.
 ///
-/// Written against [LedgerPartyType] throughout: the supplier-accounts feature
-/// opens this very screen with `partyType: LedgerPartyType.supplier` and every
-/// label changes with it.
+/// This is how a **worker's** advance account is opened - see
+/// `WorkerDetailScreen`'s `_LedgerCard`. A customer or supplier account opens
+/// [LedgerStatementBody] instead, as the "Ledger" tab inside
+/// `PartyDetailScreen`'s three-tab container alongside Bills and Payments -
+/// the statement rendering itself lives in [LedgerStatementBody] precisely so
+/// neither place has to rebuild it.
 class LedgerScreen extends ConsumerWidget {
   const LedgerScreen({
     required this.partyId,
@@ -30,9 +35,6 @@ class LedgerScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final vocab = ref.watch(ledgerVocabularyProvider(partyType));
     final party = ref.watch(ledgerPartyProvider(partyId));
-    final entriesAsync = ref.watch(ledgerEntriesProvider(partyId));
-    final statement = ref.watch(statementProvider(partyId));
-    final symbol = ref.watch(currencySymbolProvider);
     final role = ref.watch(roleProvider);
 
     return Scaffold(
@@ -55,59 +57,87 @@ class LedgerScreen extends ConsumerWidget {
               label: const Text('Add entry'),
             )
           : null,
-      body: switch (entriesAsync) {
-        AsyncError(:final error) => ErrorState(
-            message: 'Could not load this account.\n$error',
-            onRetry: () => ref.invalidate(ledgerEntriesProvider(partyId)),
-          ),
-        AsyncLoading() when !entriesAsync.hasValue => const LoadingState(),
-        _ => Column(
-            children: [
-              _BalanceHeader(
-                party: party,
-                statement: statement,
-                vocab: vocab,
-                symbol: symbol,
-              ),
-              if (party?.linkedWorkerId != null)
-                if (!role.canViewPayroll)
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
-                    child: Text(
-                      'Payout and salary are hidden for your role.',
-                      style: TextStyle(fontStyle: FontStyle.italic),
-                    ),
-                  )
-                else if (party?.linkedWorkerId case final String workerId)
-                  _NetPayoutStrip(workerId: workerId, symbol: symbol),
-              Expanded(
-                child: statement.isEmpty
-                    ? EmptyState(
-                        icon: Icons.receipt_long_outlined,
-                        title: vocab.entriesEmptyTitle,
-                        message: vocab.entriesEmptyMessage,
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.only(bottom: 96),
-                        itemCount: statement.lines.length,
-                        itemBuilder: (context, i) {
-                          // Newest first: the owner checks the last thing
-                          // that happened, not the first.
-                          final line = statement
-                              .lines[statement.lines.length - 1 - i];
-                          return _StatementTile(
-                            key: ValueKey(line.entry.id),
-                            line: line,
-                            vocab: vocab,
-                            symbol: symbol,
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-      },
+      body: LedgerStatementBody(partyId: partyId, partyType: partyType),
     );
+  }
+}
+
+/// The statement itself - balance header, the worker net-payout strip when
+/// relevant, and the entry-by-entry list with a running balance. Factored out
+/// of [LedgerScreen] so `PartyDetailScreen`'s Ledger tab can show the exact
+/// same rendering with no app bar or FAB of its own.
+class LedgerStatementBody extends ConsumerWidget {
+  const LedgerStatementBody({
+    required this.partyId,
+    required this.partyType,
+    super.key,
+  });
+
+  final String partyId;
+  final LedgerPartyType partyType;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final vocab = ref.watch(ledgerVocabularyProvider(partyType));
+    final party = ref.watch(ledgerPartyProvider(partyId));
+    final entriesAsync = ref.watch(ledgerEntriesProvider(partyId));
+    final statement = ref.watch(statementProvider(partyId));
+    final symbol = ref.watch(currencySymbolProvider);
+    final role = ref.watch(roleProvider);
+
+    return switch (entriesAsync) {
+      AsyncError(:final error) => ErrorState(
+          message: 'Could not load this account.\n$error',
+          onRetry: () => ref.invalidate(ledgerEntriesProvider(partyId)),
+        ),
+      AsyncLoading() when !entriesAsync.hasValue => const LoadingState(),
+      _ => Column(
+          children: [
+            _BalanceHeader(
+              party: party,
+              statement: statement,
+              vocab: vocab,
+              symbol: symbol,
+            ),
+            if (party?.linkedWorkerId != null)
+              if (!role.canViewPayroll)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Text(
+                    'Payout and salary are hidden for your role.',
+                    style: TextStyle(fontStyle: FontStyle.italic),
+                  ),
+                )
+              else if (party?.linkedWorkerId case final String workerId)
+                _NetPayoutStrip(workerId: workerId, symbol: symbol),
+            Expanded(
+              child: statement.isEmpty
+                  ? EmptyState(
+                      icon: Icons.receipt_long_outlined,
+                      title: vocab.entriesEmptyTitle,
+                      message: vocab.entriesEmptyMessage,
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.only(bottom: 96),
+                      itemCount: statement.lines.length,
+                      itemBuilder: (context, i) {
+                        // Newest first: the owner checks the last thing
+                        // that happened, not the first.
+                        final line =
+                            statement.lines[statement.lines.length - 1 - i];
+                        return _StatementTile(
+                          key: ValueKey(line.entry.id),
+                          line: line,
+                          vocab: vocab,
+                          partyType: partyType,
+                          symbol: symbol,
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+    };
   }
 }
 
@@ -271,16 +301,28 @@ class _NetPayoutStrip extends ConsumerWidget {
   }
 }
 
+/// One row of the statement.
+///
+/// The long-press action is **not the same action for every party type**,
+/// deliberately: a worker's advance/fine/deduction is still corrected by
+/// outright deletion (`Role.canRecordLedgerEntries`, unchanged), while a
+/// customer or supplier's bill/payment/credit entry can only be voided
+/// (`Role.canVoidLedgerEntries`, admin-only, reason required) - see
+/// `docs/billing-requirements.md` §2.7. Showing "Delete" on a billing entry
+/// would both contradict that rule and desync a bill-backed entry from its
+/// [Bill], which the repository layer already refuses outright.
 class _StatementTile extends ConsumerWidget {
   const _StatementTile({
     required this.line,
     required this.vocab,
+    required this.partyType,
     required this.symbol,
     super.key,
   });
 
   final StatementLine line;
   final LedgerVocabulary vocab;
+  final LedgerPartyType partyType;
   final String symbol;
 
   @override
@@ -290,14 +332,21 @@ class _StatementTile extends ConsumerWidget {
     final entry = line.entry;
     final isDebit = entry.direction == LedgerDirection.debit;
     final amountColor = isDebit ? scheme.error : scheme.primary;
-    final canRecord = ref.watch(roleProvider).canRecordLedgerEntries;
+    final role = ref.watch(roleProvider);
+    final isWorker = partyType == LedgerPartyType.worker;
+    final canDelete = isWorker && role.canRecordLedgerEntries;
+    final canVoid = !isWorker && role.canVoidLedgerEntries && !entry.isVoided;
 
     return Container(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
       ),
       child: ListTile(
-        onLongPress: canRecord ? () => _confirmDelete(context, ref) : null,
+        onLongPress: canDelete
+            ? () => _confirmDelete(context, ref)
+            : canVoid
+                ? () => _confirmVoid(context, ref)
+                : null,
         leading: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -315,11 +364,28 @@ class _StatementTile extends ConsumerWidget {
             ),
           ],
         ),
-        title: Text(
-          entry.type.label,
-          style: const TextStyle(fontWeight: FontWeight.w600),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                entry.type == LedgerEntryType.bill
+                    ? vocab.billLabel
+                    : entry.type.label,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (entry.isVoided) ...[
+              const SizedBox(width: 8),
+              const VoidedBadge(),
+            ],
+          ],
         ),
-        subtitle: entry.note == null ? null : Text(entry.note!),
+        subtitle: entry.isVoided
+            ? Text('Voided: ${entry.voidReason ?? 'no reason recorded'}')
+            : entry.note == null
+                ? null
+                : Text(entry.note!),
         trailing: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
@@ -328,7 +394,9 @@ class _StatementTile extends ConsumerWidget {
               '${isDebit ? '+' : '-'} ${Fmt.money(entry.amount, symbol)}',
               style: text.titleSmall?.copyWith(
                 fontWeight: FontWeight.w600,
-                color: amountColor,
+                color: entry.isVoided ? scheme.onSurfaceVariant : amountColor,
+                decoration:
+                    entry.isVoided ? TextDecoration.lineThrough : null,
                 fontFamily: 'IBM Plex Mono',
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -374,5 +442,23 @@ class _StatementTile extends ConsumerWidget {
     await ref
         .read(ledgerControllerProvider)
         .deleteEntry(line.entry.partyId, line.entry.id);
+  }
+
+  Future<void> _confirmVoid(BuildContext context, WidgetRef ref) async {
+    final entry = line.entry;
+    final reason = await promptVoidReason(
+      context,
+      title: 'Void this entry?',
+      body: '${entry.type == LedgerEntryType.bill ? vocab.billLabel : entry.type.label} '
+          'of ${Fmt.money(entry.amount, symbol)} on '
+          '${Fmt.dayMedium.format(entry.date)} will stay in the history, '
+          'marked voided, and stop counting toward the balance. This cannot '
+          'be undone.',
+    );
+    if (reason == null) return;
+    final by = ref.read(actorProvider);
+    await ref
+        .read(ledgerControllerProvider)
+        .voidEntry(entry.partyId, entry.id, by: by, reason: reason);
   }
 }

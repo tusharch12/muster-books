@@ -5,6 +5,8 @@ import '../../core/enums.dart';
 import '../../core/roles.dart';
 import '../../models/app_user.dart';
 import '../../models/attendance_entry.dart';
+import '../../models/bill.dart';
+import '../../models/bill_line_item.dart';
 import '../../models/business_settings.dart';
 import '../../models/ledger.dart';
 import '../../models/wage.dart';
@@ -78,6 +80,8 @@ class SeedBundle {
     required this.parties,
     required this.ledgerEntries,
     required this.lockedCycleKeys,
+    required this.bills,
+    required this.billCounter,
   });
 
   final BusinessSettings settings;
@@ -90,6 +94,14 @@ class SeedBundle {
 
   /// Cycles already paid out and frozen. Attendance in these is read-only.
   final Set<String> lockedCycleKeys;
+
+  /// Keyed by bill id, so a bill's backing [LedgerEntry] can share the id -
+  /// see `FakeStore.bills`.
+  final Map<String, Bill> bills;
+
+  /// Wherever the seed's bill numbering left off, so a bill posted through
+  /// the running app never collides with a seeded `billNumber`.
+  final int billCounter;
 }
 
 /// Builds a believable small workshop: 12 people, both wage types, one
@@ -284,6 +296,7 @@ SeedBundle buildSeed({DateTime? today}) {
     DateTime date, {
     String? note,
     LedgerPartyType partyType = LedgerPartyType.worker,
+    PaymentMode? paymentMode,
   }) {
     ledgerEntries.putIfAbsent(partyId, () => <LedgerEntry>[]).add(
           LedgerEntry(
@@ -295,6 +308,7 @@ SeedBundle buildSeed({DateTime? today}) {
             date: dateOnly(date),
             note: note,
             createdAt: dateOnly(date),
+            paymentMode: paymentMode,
           ),
         );
   }
@@ -332,29 +346,200 @@ SeedBundle buildSeed({DateTime? today}) {
         id: partyId,
         partyType: LedgerPartyType.worker,
         name: w.name,
-        balance: list.fold(0.0, (sum, e) => sum + e.signedAmount),
+        balance: _liveBalance(list),
         linkedWorkerId: w.id,
         updatedAt: now,
       ),
     );
   }
 
-  // Two suppliers, to prove the ledger screen is party-type generic.
+  // ---- Bills - customer sales invoices and supplier purchase bills --------
+  //
+  // One shared counter, the same way `FakeBillRepository`/
+  // `FirebaseBillRepository` claim a single per-business sequence regardless
+  // of which party a bill is raised against (see `Bill.billNumber`'s doc
+  // comment).
+  final bills = <String, Bill>{};
+  var billNumber = 0;
+
+  Bill addBill(
+    String partyId,
+    LedgerPartyType partyType,
+    DateTime date,
+    List<BillLineItem> lineItems, {
+    double? discount,
+    String? gstin,
+    double? taxAmount,
+    String? note,
+    String createdBy = 'Owner',
+    bool voided = false,
+    String? voidReason,
+  }) {
+    billNumber += 1;
+    final id = 'bill_$billNumber';
+    final posted = dateOnly(date);
+    final voidedAt = voided ? posted.add(const Duration(days: 1)) : null;
+
+    final bill = Bill(
+      id: id,
+      partyId: partyId,
+      billNumber: billNumber,
+      date: posted,
+      lineItems: lineItems,
+      discount: discount,
+      gstin: gstin,
+      taxAmount: taxAmount,
+      note: note,
+      createdAt: posted,
+      createdBy: createdBy,
+      voidedAt: voidedAt,
+      voidedBy: voided ? 'Owner' : null,
+      voidReason: voided ? voidReason : null,
+    );
+    bills[id] = bill;
+
+    // Deterministic id shared with the bill - see `FakeStore.bills`'s doc
+    // comment for why - so void/lookup never needs a secondary index.
+    ledgerEntries.putIfAbsent(partyId, () => <LedgerEntry>[]).add(
+          LedgerEntry(
+            id: id,
+            partyId: partyId,
+            type: LedgerEntryType.bill,
+            amount: bill.total,
+            direction: LedgerEntryType.bill.directionFor(partyType),
+            date: posted,
+            refType: 'bill',
+            refId: id,
+            createdAt: posted,
+            voidedAt: voidedAt,
+            voidedBy: bill.voidedBy,
+            voidReason: bill.voidReason,
+          ),
+        );
+    return bill;
+  }
+
+  // Two suppliers, to prove the ledger screen is party-type generic, and to
+  // show the payable figure already includes a credit note (§2.5 of
+  // `docs/billing-requirements.md`).
+  const supplierType = LedgerPartyType.supplier;
+
+  addBill(
+    'sp_1',
+    supplierType,
+    daysAgo(21),
+    const [BillLineItem(description: 'Cement 50kg bags', quantity: 37, rate: 500)],
+    note: 'Invoice 4417',
+  );
+  addEntry('sp_1', LedgerEntryType.payment, 10000, daysAgo(9),
+      partyType: supplierType, note: 'NEFT', paymentMode: PaymentMode.bank);
+
+  addBill(
+    'sp_2',
+    supplierType,
+    daysAgo(19),
+    const [
+      BillLineItem(description: 'TMT steel bars, 12mm', quantity: 500, rate: 62),
+    ],
+    discount: 1000,
+    gstin: '07AAAAA0000A1Z5',
+    taxAmount: 5400,
+    note: 'Invoice 982',
+  );
+  addEntry('sp_2', LedgerEntryType.payment, 15000, daysAgo(10),
+      partyType: supplierType,
+      note: 'Cash on delivery',
+      paymentMode: PaymentMode.cash);
+  addEntry('sp_2', LedgerEntryType.credit, 2000, daysAgo(6),
+      partyType: supplierType, note: 'Return - damaged bags');
+
   for (final (i, name) in ['Sharma Hardware', 'Nagpal Cement Depot'].indexed) {
     final partyId = 'sp_${i + 1}';
-    addEntry(partyId, LedgerEntryType.bill, 18500, daysAgo(21),
-        partyType: LedgerPartyType.supplier,
-        note: 'Invoice 4417');
-    addEntry(partyId, LedgerEntryType.payment, 10000, daysAgo(9),
-        partyType: LedgerPartyType.supplier,
-        note: 'NEFT');
     final list = ledgerEntries[partyId]!;
     parties.add(
       LedgerParty(
         id: partyId,
-        partyType: LedgerPartyType.supplier,
+        partyType: supplierType,
         name: name,
-        balance: list.fold(0.0, (sum, e) => sum + e.signedAmount),
+        balance: _liveBalance(list),
+        updatedAt: now,
+      ),
+    );
+  }
+
+  // Three customers, so the receivables dashboard and a party's Bills /
+  // Payments / Ledger tabs all have something real to show - including a
+  // discount, a GSTIN/tax reference, every payment mode, and a voided bill
+  // so the void history is visible without posting one by hand.
+  const customerType = LedgerPartyType.customer;
+
+  addBill(
+    'cust_1',
+    customerType,
+    daysAgo(15),
+    const [BillLineItem(description: 'Labour charges - October', quantity: 1, rate: 25000)],
+    note: 'Site labour for the month',
+  );
+  addEntry('cust_1', LedgerEntryType.payment, 15000, daysAgo(5),
+      partyType: customerType,
+      note: 'Part payment',
+      paymentMode: PaymentMode.upi);
+
+  addBill(
+    'cust_2',
+    customerType,
+    daysAgo(26),
+    const [
+      BillLineItem(description: 'Modular kitchen install', quantity: 1, rate: 85000),
+      BillLineItem(description: 'Hardware fittings', quantity: 1, rate: 12000),
+    ],
+    discount: 2000,
+    note: 'Kitchen - Phase 1',
+  );
+  // A bill raised twice by mistake, then voided - the void UI and history
+  // have something real to show without anyone having to post one by hand.
+  addBill(
+    'cust_2',
+    customerType,
+    daysAgo(24),
+    const [BillLineItem(description: 'Extra labour', quantity: 2, rate: 1500)],
+    note: 'Posted in error',
+    voided: true,
+    voidReason: 'Duplicate of bill #2 - the labour was already billed there',
+  );
+  addEntry('cust_2', LedgerEntryType.payment, 50000, daysAgo(14),
+      partyType: customerType,
+      note: 'Advance against the kitchen job',
+      paymentMode: PaymentMode.bank);
+
+  addBill(
+    'cust_3',
+    customerType,
+    daysAgo(12),
+    const [BillLineItem(description: 'Steel almirahs, 2-door', quantity: 10, rate: 8200)],
+    discount: 2000,
+    gstin: '29AAAAA0000A1Z5',
+    taxAmount: 14400,
+    note: 'Invoice for the office fit-out',
+  );
+  addEntry('cust_3', LedgerEntryType.payment, 40000, daysAgo(4),
+      partyType: customerType,
+      note: 'Cheque #004521',
+      paymentMode: PaymentMode.cheque);
+
+  for (final (i, name) in [
+    'Rao Construction',
+    'Verma Interiors',
+    'Metro Traders',
+  ].indexed) {
+    final partyId = 'cust_${i + 1}';
+    final list = ledgerEntries[partyId]!;
+    parties.add(
+      LedgerParty(
+        id: partyId,
+        partyType: customerType,
+        name: name,
+        balance: _liveBalance(list),
         updatedAt: now,
       ),
     );
@@ -370,8 +555,18 @@ SeedBundle buildSeed({DateTime? today}) {
     ledgerEntries: ledgerEntries,
     // Last cycle has been paid and frozen.
     lockedCycleKeys: {prevCycle.key},
+    bills: bills,
+    billCounter: billNumber,
   );
 }
+
+/// The sum of every **non-voided** entry's signed amount - the same rule
+/// `FakeStore.balanceOf` enforces at read time, applied here so a seeded
+/// party's opening `balance` never disagrees with the entries it was seeded
+/// with (see [LedgerParty.balance]'s doc comment).
+double _liveBalance(List<LedgerEntry> entries) => entries
+    .where((e) => !e.isVoided)
+    .fold(0.0, (sum, e) => sum + e.signedAmount);
 
 class _WorkerSpec {
   const _WorkerSpec(

@@ -3,9 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/repository_providers.dart';
 import '../ledger/ledger_accounts_screen.dart';
+import '../ledger/quick_bill_screen.dart';
 import '../muster/muster_screen.dart';
 import '../settings/settings_screen.dart';
-import '../today/bills_placeholder_screen.dart';
 import '../today/today_screen.dart';
 import '../workers/workers_screen.dart';
 
@@ -14,11 +14,37 @@ import '../workers/workers_screen.dart';
 /// Workers and Settings are **removed** for a normal user, not greyed out -
 /// there is nothing in either screen a normal user may act on (no worker
 /// management, no payroll policy, and user management is admin-only), so
-/// showing a disabled tab would be a dead end with no explanation. A fourth
-/// tab, a Bills placeholder, takes their place: billing is not built yet, but
-/// it is the one feature a normal user will eventually act on
-/// (`Role.canCreateBills`), so the tab names that destination rather than
-/// just disappearing to three.
+/// showing a disabled tab would be a dead end with no explanation.
+///
+/// ### The fifth tab, and the nav decision behind it
+///
+/// Billing landed with `Role.canCreateBills` now `true` for [Role.user], so
+/// the slot that used to hold a "Billing is not built yet" placeholder now
+/// holds [QuickBillScreen] - a one-tap "New bill" shortcut, **not** a second
+/// copy of the receivables dashboard. The reasoning:
+///
+///  * A normal user already reaches the full dashboard - every customer and
+///    supplier, every bill, the Billed/Received/Due strip, the Bills/
+///    Payments/Ledger tabs - one tap away on the **Ledger** tab
+///    ([LedgerAccountsScreen]'s customer segment, unconditionally visible to
+///    both roles). Putting the same dashboard behind a second tab would be
+///    one screen under two names, not two destinations.
+///  * The owner's reference screenshots and the Create Bill design both
+///    emphasised fast, repeated bill creation - someone billing several
+///    customers back-to-back wants the next blank bill in one tap, not a
+///    party list to re-navigate every time. [QuickBillScreen] is exactly
+///    that one tap, with just enough of a trail (recently billed customers)
+///    to resume a bill mid-sequence.
+///
+/// **Admin gets no equivalent fast-path tab.** Admin's bar is already at
+/// five destinations (Today/Workers/Register/Ledger/Settings) with no spare
+/// slot, and admin is, day to day, more often reviewing and voiding than
+/// posting a long run of bills in one sitting - the Ledger tab's existing
+/// path (Ledger -> Customers -> party -> Bills tab -> "New bill") is judged
+/// good enough for that lower-frequency case. If that judgment turns out
+/// wrong once real billing volume shows up, the fix is additive: give admin
+/// a sixth destination, or swap Settings and this shortcut's positions -
+/// nothing here forecloses it.
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key});
 
@@ -40,7 +66,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       if (showWorkers) const WorkersScreen(),
       const MusterScreen(),
       const LedgerAccountsScreen(),
-      if (showSettings) const SettingsScreen() else const BillsPlaceholderScreen(),
+      if (showSettings) const SettingsScreen() else const QuickBillScreen(),
     ];
 
     final destinations = <NavigationDestination>[

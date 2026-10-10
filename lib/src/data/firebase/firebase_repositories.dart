@@ -5,6 +5,7 @@ import 'package:firebase_core/firebase_core.dart';
 import '../../../firebase_options.dart';
 import '../../repositories/repositories.dart';
 import 'firebase_attendance_repository.dart';
+import 'firebase_bill_repository.dart';
 import 'firebase_holiday_repository.dart';
 import 'firebase_ledger_repository.dart';
 import 'firebase_payroll_repository.dart';
@@ -39,6 +40,7 @@ class FirebaseRepositories {
     required this.settings,
     required this.holidays,
     required this.ledger,
+    required this.bills,
     required this.payroll,
   });
 
@@ -62,6 +64,7 @@ class FirebaseRepositories {
       settings: FirebaseSettingsRepository(refs),
       holidays: FirebaseHolidayRepository(refs),
       ledger: FirebaseLedgerRepository(refs),
+      bills: FirebaseBillRepository(refs),
       payroll: FirebasePayrollRepository(refs),
     );
   }
@@ -76,6 +79,7 @@ class FirebaseRepositories {
   final SettingsRepository settings;
   final HolidayRepository holidays;
   final LedgerRepository ledger;
+  final BillRepository bills;
   final PayrollRepository payroll;
 
   static bool _initialized = false;

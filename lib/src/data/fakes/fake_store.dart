@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../core/attendance_cycle.dart';
 import '../../models/attendance_entry.dart';
+import '../../models/bill.dart';
 import '../../models/business_settings.dart';
 import '../../models/ledger.dart';
 import '../../models/payroll_result.dart';
@@ -46,7 +47,9 @@ class FakeStore {
         ledgerEntries = {
           for (final e in seed.ledgerEntries.entries) e.key: [...e.value],
         },
-        lockedCycleKeys = {...seed.lockedCycleKeys};
+        lockedCycleKeys = {...seed.lockedCycleKeys},
+        bills = {...seed.bills},
+        billCounter = seed.billCounter;
 
   BusinessSettings settings;
   final List<Worker> workers;
@@ -62,6 +65,19 @@ class FakeStore {
   final Map<String, PayrollResult> savedPayroll = {};
   final Set<String> lockedCycleKeys;
 
+  /// Keyed by bill id. A bill's backing [LedgerEntry] is always stored at the
+  /// same id, in [ledgerEntries], so the two can be found and voided together
+  /// with no secondary index - see `FakeBillRepository`.
+  final Map<String, Bill> bills;
+
+  /// The per-business bill-numbering sequence. In Firestore this is a counter
+  /// document claimed inside a transaction (see `FirebaseBillRepository`);
+  /// here a plain `int` is enough because nothing in `FakeBillRepository`
+  /// awaits between reading and incrementing it, so two "concurrent" calls in
+  /// a single-threaded Dart isolate can never interleave and claim the same
+  /// number.
+  int billCounter;
+
   final workerTick = Tick();
   final wageTick = Tick();
   final attendanceTick = Tick();
@@ -69,6 +85,7 @@ class FakeStore {
   final holidayTick = Tick();
   final ledgerTick = Tick();
   final payrollTick = Tick();
+  final billTick = Tick();
 
   List<AttendanceEntry> entriesForDay(DateTime date) {
     final key = dateKeyOf(date);
@@ -80,8 +97,13 @@ class FakeStore {
 
   bool isCycleLocked(String cycleKey) => lockedCycleKeys.contains(cycleKey);
 
+  /// Sums every **non-voided** entry's [LedgerEntry.signedAmount] - a voided
+  /// entry must stop contributing to the cached balance the instant it is
+  /// voided, while staying in [ledgerEntries] forever. See
+  /// [LedgerParty.balance]'s doc comment.
   double balanceOf(String partyId) =>
       (ledgerEntries[partyId] ?? const <LedgerEntry>[])
+          .where((e) => !e.isVoided)
           .fold(0.0, (sum, e) => sum + e.signedAmount);
 
   Future<void> dispose() async {
@@ -93,6 +115,7 @@ class FakeStore {
       holidayTick.close(),
       ledgerTick.close(),
       payrollTick.close(),
+      billTick.close(),
     ]);
   }
 }

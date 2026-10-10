@@ -225,4 +225,72 @@ void main() {
       expect(find.text('Settings'), findsNothing);
     });
   });
+
+  group('a normal user has real access to billing, not a placeholder', () {
+    testWidgets(
+        'the Bills tab is the quick-create shortcut, and posting a bill '
+        'from it works end to end with no overflow on a phone screen',
+        (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionProvider.overrideWith((ref) => Stream.value(_normalUser)),
+          ],
+          child: MaterialApp(theme: AppTheme.light(), home: const AppShell()),
+        ),
+      );
+      await _settle(tester);
+
+      await tester.tap(find.text('Bills'));
+      await _settle(tester);
+      expect(find.text('New bill'), findsOneWidget);
+
+      await tester.tap(find.text('New bill'));
+      await _settle(tester);
+      // `vocab.billLabel` for a customer is "Sales bill" - see
+      // `LedgerVocabulary.billLabel`.
+      expect(find.text('New sales bill'), findsOneWidget);
+      expect(find.text('No customer chosen'), findsOneWidget);
+
+      // Pick a seeded customer from the inline picker rather than typing a
+      // new one - exercises the "party pre-filled-and-locked... or a party
+      // picker" requirement from the no-partyId path.
+      await tester.tap(find.text('Change'));
+      await _settle(tester);
+      expect(find.text('Rao Construction'), findsWidgets);
+      await tester.tap(find.text('Rao Construction').last);
+      await _settle(tester);
+      expect(find.text('No customer chosen'), findsNothing);
+
+      // One line item - description, quantity, rate, in that order in the
+      // widget tree (see `_LineItemCard`).
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'Site labour - November');
+      await tester.enterText(fields.at(1), '1');
+      await tester.enterText(fields.at(2), '12000');
+      await _settle(tester);
+      expect(find.text('₹12,000'), findsWidgets,
+          reason: 'the live subtotal/total must update as the line is '
+              'typed');
+
+      await tester.tap(find.text('Post sales bill'));
+      await _settle(tester);
+      // The confirm dialog from §2.6 of docs/billing-requirements.md: no
+      // draft state, but a confirmation before the immediate, admin-void-only
+      // post.
+      expect(find.text('Post now'), findsOneWidget);
+      await tester.tap(find.text('Post now'));
+      await _settle(tester);
+
+      // Back on the Bills tab's party picker - the quick-create shortcut's
+      // landing page, per `QuickBillScreen`'s own doc comment - with no
+      // overflow anywhere along the way (the whole point of this test file).
+      expect(find.text('New bill'), findsOneWidget);
+    });
+  });
 }

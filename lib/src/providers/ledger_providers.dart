@@ -106,6 +106,7 @@ class LedgerController {
     required DateTime date,
     LedgerDirection? direction,
     String? note,
+    PaymentMode? paymentMode,
   }) =>
       _ref.read(ledgerRepositoryProvider).addEntry(
             LedgerEntry(
@@ -116,17 +117,47 @@ class LedgerController {
               direction: direction ?? type.directionFor(partyType),
               date: dateOnly(date),
               note: note?.trim().isEmpty == true ? null : note?.trim(),
+              paymentMode: paymentMode,
             ),
           );
 
   Future<void> deleteEntry(String partyId, String entryId) =>
       _ref.read(ledgerRepositoryProvider).deleteEntry(partyId, entryId);
 
-  Future<String> addSupplier(String name) =>
+  /// Reverses a posted entry. **Admin-only** - see
+  /// [LedgerRepository.voidEntry]'s doc comment; this controller does not
+  /// re-check [Role.canVoidLedgerEntries] itself, the same way [deleteEntry]
+  /// above does not re-check [Role.canRecordLedgerEntries] - the caller
+  /// (a screen) must already have gated the action from view, per this
+  /// app's "a normal user must not see this option at all" rule.
+  Future<void> voidEntry(
+    String partyId,
+    String entryId, {
+    required String by,
+    required String reason,
+  }) =>
+      _ref
+          .read(ledgerRepositoryProvider)
+          .voidEntry(partyId, entryId, by: by, reason: reason);
+
+  Future<String> addSupplier(String name) => addParty(
+        type: LedgerPartyType.supplier,
+        name: name,
+      );
+
+  Future<String> addCustomer(String name) => addParty(
+        type: LedgerPartyType.customer,
+        name: name,
+      );
+
+  Future<String> addParty({
+    required LedgerPartyType type,
+    required String name,
+  }) =>
       _ref.read(ledgerRepositoryProvider).addParty(
             LedgerParty(
               id: '',
-              partyType: LedgerPartyType.supplier,
+              partyType: type,
               name: name.trim(),
               updatedAt: DateTime.now(),
             ),
@@ -157,26 +188,31 @@ class LedgerVocabulary {
   String get partyNoun => switch (partyType) {
         LedgerPartyType.worker => 'worker',
         LedgerPartyType.supplier => 'supplier',
+        LedgerPartyType.customer => 'customer',
       };
 
   String get partyNounCapital => switch (partyType) {
         LedgerPartyType.worker => 'Worker',
         LedgerPartyType.supplier => 'Supplier',
+        LedgerPartyType.customer => 'Customer',
       };
 
   String get listTitle => switch (partyType) {
         LedgerPartyType.worker => 'Worker ledger',
         LedgerPartyType.supplier => 'Supplier accounts',
+        LedgerPartyType.customer => 'Customer accounts',
       };
 
   String get accountsTitle => switch (partyType) {
         LedgerPartyType.worker => 'Worker accounts',
         LedgerPartyType.supplier => 'Supplier accounts',
+        LedgerPartyType.customer => 'Customer accounts',
       };
 
   String get emptyTitle => switch (partyType) {
         LedgerPartyType.worker => 'No worker accounts yet',
         LedgerPartyType.supplier => 'No suppliers yet',
+        LedgerPartyType.customer => 'No customers yet',
       };
 
   String get emptyMessage => switch (partyType) {
@@ -184,6 +220,8 @@ class LedgerVocabulary {
           'Add a worker and their advance account appears here automatically.',
         LedgerPartyType.supplier =>
           'Add a supplier to start recording bills and payments.',
+        LedgerPartyType.customer =>
+          'Add a customer to start billing and recording payments.',
       };
 
   String get entriesEmptyTitle => 'Nothing recorded yet';
@@ -193,9 +231,13 @@ class LedgerVocabulary {
           'Advances, fines and payments you record will show here with a running balance.',
         LedgerPartyType.supplier =>
           'Bills and payments you record will show here with a running balance.',
+        LedgerPartyType.customer =>
+          'Bills and payments you record will show here with a running balance.',
       };
 
-  /// The sign convention is the same for both; only the sentence changes.
+  /// The sign convention is the same for every party type; only the sentence
+  /// changes. Used on a single account's statement header - see [totalLabel]
+  /// for the dashboard-level "Total receivable"/"Total payable" hero figure.
   String balanceLabel(double balance) {
     if (balance.abs() < 0.5) return 'Account settled';
     return switch (partyType) {
@@ -203,22 +245,60 @@ class LedgerVocabulary {
         balance > 0 ? 'Taken from you' : 'You owe this worker',
       LedgerPartyType.supplier =>
         balance > 0 ? 'Paid in advance' : 'You owe this supplier',
+      LedgerPartyType.customer =>
+        balance > 0 ? 'Owes you' : 'Paid in advance',
     };
   }
+
+  /// The dashboard summary banner shown above the supplier/customer party
+  /// list - what the business is owed, or owes, across every account of this
+  /// type. Not used for [LedgerPartyType.worker]: there is no single "total"
+  /// figure an owner checks across every worker's advance account the way
+  /// they check what one supplier or one customer owes.
+  String get totalLabel => switch (partyType) {
+        LedgerPartyType.worker => 'Total outstanding',
+        LedgerPartyType.supplier => 'Total payable',
+        LedgerPartyType.customer => 'Total receivable',
+      };
 
   String get addEntryTitle => switch (partyType) {
         LedgerPartyType.worker => 'Add entry',
         LedgerPartyType.supplier => 'Add bill or payment',
+        LedgerPartyType.customer => 'Add bill or payment',
       };
 
   String get debitLabel => switch (partyType) {
         LedgerPartyType.worker => 'Increases what they owe',
         LedgerPartyType.supplier => 'Reduces what you owe',
+        LedgerPartyType.customer => 'Increases what they owe',
       };
 
   String get creditLabel => switch (partyType) {
         LedgerPartyType.worker => 'Reduces what they owe',
         LedgerPartyType.supplier => 'Increases what you owe',
+        LedgerPartyType.customer => 'Reduces what they owe',
+      };
+
+  /// Wording for the "Bill" entry type as it appears in this party's own
+  /// context - a sales invoice raised on a customer reads differently from a
+  /// purchase bill recorded from a supplier, even though both are
+  /// `LedgerEntryType.bill` under the hood (see `directionFor`'s doc
+  /// comment). Falls back to [LedgerEntryType.bill]'s own label for workers,
+  /// where this entry type is unreachable anyway.
+  String get billLabel => switch (partyType) {
+        LedgerPartyType.worker => LedgerEntryType.bill.label,
+        LedgerPartyType.supplier => 'Bill received',
+        LedgerPartyType.customer => 'Sales bill',
+      };
+
+  /// Tab/section label for the payment-type entries on this party - "Deposits"
+  /// reads oddly for a customer who is paying down an invoice, so this is
+  /// "Payments" there, while "Deposits" fits a supplier's advance-payment
+  /// habit better. Unused for workers, who have no dedicated payments tab.
+  String get paymentsSectionLabel => switch (partyType) {
+        LedgerPartyType.worker => 'Payments',
+        LedgerPartyType.supplier => 'Deposits',
+        LedgerPartyType.customer => 'Payments',
       };
 
   List<LedgerEntryType> get entryTypes => LedgerEntryType.forParty(partyType);

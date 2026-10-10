@@ -5,6 +5,7 @@ import '../../core/enums.dart';
 import '../../core/roles.dart';
 import '../../models/app_user.dart';
 import '../../models/attendance_entry.dart';
+import '../../models/bill.dart';
 import '../../models/business_settings.dart';
 import '../../models/ledger.dart';
 import '../../models/payroll_result.dart';
@@ -531,14 +532,218 @@ class FakeLedgerRepository implements LedgerRepository {
         refType: entry.refType,
         refId: entry.refId,
         createdAt: DateTime.now(),
+        paymentMode: entry.paymentMode,
       ),
     );
     _store.ledgerTick.bump();
   }
 
+  /// Refuses a bill-backed entry outright - see the doc comment on
+  /// [LedgerRepository.deleteEntry]: once a bill posts its entry, the only
+  /// correction available is [voidEntry]/`BillRepository.voidBill`, never a
+  /// delete that would desync the two.
   @override
   Future<void> deleteEntry(String partyId, String entryId) async {
+    final entry = _store.ledgerEntries[partyId]
+        ?.firstWhereOrNull((e) => e.id == entryId);
+    if (entry != null && entry.refType == 'bill') {
+      throw StateError(
+        'Entry $entryId backs a bill and cannot be deleted - void the bill '
+        'instead.',
+      );
+    }
     _store.ledgerEntries[partyId]?.removeWhere((e) => e.id == entryId);
+    _store.ledgerTick.bump();
+  }
+
+  /// Marks the entry voided and, if it backs a [Bill] (`refType == 'bill'`),
+  /// voids that bill too in the same synchronous pass - there is no `await`
+  /// between the two writes below, so nothing else can observe the entry as
+  /// voided while the bill still reads as posted, or vice versa. The cached
+  /// [LedgerParty.balance] needs no separate adjustment: `FakeStore.balanceOf`
+  /// re-sums every non-voided entry on every read, so it reflects the void
+  /// the instant [LedgerRepository.watchParties] or [getParty] is next read.
+  @override
+  Future<void> voidEntry(
+    String partyId,
+    String entryId, {
+    required String by,
+    required String reason,
+  }) async {
+    final list = _store.ledgerEntries[partyId];
+    if (list == null) return;
+    final i = list.indexWhere((e) => e.id == entryId);
+    if (i < 0) return;
+    final entry = list[i];
+    if (entry.isVoided) return;
+
+    final voidedAt = DateTime.now();
+    list[i] = LedgerEntry(
+      id: entry.id,
+      partyId: entry.partyId,
+      type: entry.type,
+      amount: entry.amount,
+      direction: entry.direction,
+      date: entry.date,
+      note: entry.note,
+      refType: entry.refType,
+      refId: entry.refId,
+      createdAt: entry.createdAt,
+      paymentMode: entry.paymentMode,
+      voidedAt: voidedAt,
+      voidedBy: by,
+      voidReason: reason,
+    );
+
+    if (entry.refType == 'bill' && entry.refId != null) {
+      final bill = _store.bills[entry.refId];
+      if (bill != null && !bill.isVoided) {
+        _store.bills[entry.refId!] = bill.copyWith(
+          voidedAt: voidedAt,
+          voidedBy: by,
+          voidReason: reason,
+        );
+      }
+    }
+
+    _store.ledgerTick.bump();
+    _store.billTick.bump();
+  }
+}
+
+/// In-memory [BillRepository]. See `FakeStore.bills`'s doc comment for the
+/// one convention this leans on: a bill's backing [LedgerEntry] always shares
+/// its id, so voiding either side can find the other with no secondary
+/// index.
+class FakeBillRepository implements BillRepository {
+  FakeBillRepository(this._store);
+
+  final FakeStore _store;
+
+  List<Bill> _billsFor(String partyId) => _store.bills.values
+      .where((b) => b.partyId == partyId)
+      .toList()
+    ..sort((a, b) => b.billNumber.compareTo(a.billNumber));
+
+  @override
+  Stream<List<Bill>> watchBills(String partyId) =>
+      _store.billTick.watch(() => _billsFor(partyId));
+
+  @override
+  Future<List<Bill>> getBills(String partyId) async => _billsFor(partyId);
+
+  @override
+  Future<Bill?> getBill(String id) async => _store.bills[id];
+
+  /// Claims the next number off `FakeStore.billCounter`, creates the [Bill],
+  /// and posts its one backing [LedgerEntry] - all synchronously, with no
+  /// `await` in between, which is what keeps two "concurrent" calls from
+  /// ever claiming the same number in a single-threaded isolate (see
+  /// `FakeStore.billCounter`'s doc comment).
+  @override
+  Future<String> createBill(Bill bill) async {
+    final party =
+        _store.parties.firstWhereOrNull((p) => p.id == bill.partyId);
+    if (party == null) {
+      throw StateError(
+        'Ledger party ${bill.partyId} does not exist. Add the party before '
+        'billing it.',
+      );
+    }
+
+    _store.billCounter += 1;
+    final billNumber = _store.billCounter;
+    final id = 'bill_$billNumber';
+
+    final created = Bill(
+      id: id,
+      partyId: bill.partyId,
+      billNumber: billNumber,
+      date: dateOnly(bill.date),
+      lineItems: bill.lineItems,
+      discount: bill.discount,
+      gstin: bill.gstin,
+      taxAmount: bill.taxAmount,
+      note: bill.note,
+      createdAt: DateTime.now(),
+      createdBy: bill.createdBy,
+    );
+
+    // A discount larger than the subtotal makes `total` negative. Posted
+    // verbatim, that would invert the ledger direction - an over-discounted
+    // SALE would read as REDUCING what the customer owes instead of
+    // charging them a smaller amount. Reject rather than clamp: clamping
+    // would silently charge a different figure than what was typed, with
+    // no indication to the person who typed it. Found by the billing
+    // acceptance test suite before any real bill could hit this path.
+    if (created.total < 0) {
+      throw StateError(
+        'Discount (₹${created.discount}) exceeds the bill subtotal '
+        '(₹${created.subtotal}). Reduce the discount before posting.',
+      );
+    }
+
+    _store.bills[id] = created;
+
+    final direction = LedgerEntryType.bill.directionFor(party.partyType);
+    _store.ledgerEntries.putIfAbsent(bill.partyId, () => <LedgerEntry>[]).add(
+          LedgerEntry(
+            id: id,
+            partyId: bill.partyId,
+            type: LedgerEntryType.bill,
+            amount: created.total,
+            direction: direction,
+            date: created.date,
+            refType: 'bill',
+            refId: id,
+            createdAt: DateTime.now(),
+          ),
+        );
+
+    _store.billTick.bump();
+    _store.ledgerTick.bump();
+    return id;
+  }
+
+  /// Voids [id] and its linked entry together, synchronously - see
+  /// [FakeLedgerRepository.voidEntry]'s doc comment for why no `await`
+  /// between the two writes is what makes this one atomic unit here.
+  @override
+  Future<void> voidBill(
+    String id, {
+    required String by,
+    required String reason,
+  }) async {
+    final bill = _store.bills[id];
+    if (bill == null || bill.isVoided) return;
+
+    final voidedAt = DateTime.now();
+    _store.bills[id] =
+        bill.copyWith(voidedAt: voidedAt, voidedBy: by, voidReason: reason);
+
+    final list = _store.ledgerEntries[bill.partyId];
+    final i = list?.indexWhere((e) => e.id == id) ?? -1;
+    if (list != null && i >= 0 && !list[i].isVoided) {
+      final entry = list[i];
+      list[i] = LedgerEntry(
+        id: entry.id,
+        partyId: entry.partyId,
+        type: entry.type,
+        amount: entry.amount,
+        direction: entry.direction,
+        date: entry.date,
+        note: entry.note,
+        refType: entry.refType,
+        refId: entry.refId,
+        createdAt: entry.createdAt,
+        paymentMode: entry.paymentMode,
+        voidedAt: voidedAt,
+        voidedBy: by,
+        voidReason: reason,
+      );
+    }
+
+    _store.billTick.bump();
     _store.ledgerTick.bump();
   }
 }

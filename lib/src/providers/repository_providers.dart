@@ -80,6 +80,10 @@ final ledgerRepositoryProvider = Provider<LedgerRepository>(
   (ref) => FakeLedgerRepository(ref.watch(fakeStoreProvider)),
 );
 
+final billRepositoryProvider = Provider<BillRepository>(
+  (ref) => FakeBillRepository(ref.watch(fakeStoreProvider)),
+);
+
 final payrollRepositoryProvider = Provider<PayrollRepository>(
   (ref) => FakePayrollRepository(ref.watch(fakeStoreProvider)),
 );

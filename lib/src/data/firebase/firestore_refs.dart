@@ -16,9 +16,20 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 /// /businesses/{bizId}/holidays/{yyyy-MM-dd}               Holiday
 /// /businesses/{bizId}/ledgers/{partyId}                   LedgerParty
 /// /businesses/{bizId}/ledgers/{partyId}/entries/{entryId} LedgerEntry
+/// /businesses/{bizId}/bills/{billId}                      Bill
+/// /businesses/{bizId}/counters/billNumber                 {value: int} - next bill number
 /// /businesses/{bizId}/payrolls/{workerId}_{cycleKey}      PayrollResult
 /// /businesses/{bizId}/payroll_audit/{autoId}              payroll unlock audit
 /// ```
+///
+/// **On `bills` and the `billNumber` counter:** a bill's backing
+/// [LedgerEntry] is written at `ledgers/{partyId}/entries/{billId}` -
+/// deliberately the *same* id as the bill itself, not an autoId. That is
+/// what lets [FirebaseBillRepository.voidBill] and
+/// [FirebaseLedgerRepository.voidEntry] (`firebase_bill_repository.dart`,
+/// `firebase_ledger_repository.dart`) find the other side of a bill/entry
+/// pair by `.doc(id)` alone, with no query - and a transaction's `get()` can
+/// only address a document reference, never run a query.
 class FirestoreRefs {
   FirestoreRefs(this.bizId, {FirebaseFirestore? firestore})
       : db = firestore ?? FirebaseFirestore.instance;
@@ -35,6 +46,9 @@ class FirestoreRefs {
   static const String holidaysCollection = 'holidays';
   static const String ledgersCollection = 'ledgers';
   static const String ledgerEntriesCollection = 'entries';
+  static const String billsCollection = 'bills';
+  static const String countersCollection = 'counters';
+  static const String billNumberCounterDocId = 'billNumber';
   static const String payrollsCollection = 'payrolls';
   static const String payrollAuditCollection = 'payroll_audit';
 
@@ -97,6 +111,19 @@ class FirestoreRefs {
 
   CollectionReference<Map<String, dynamic>> ledgerEntries(String partyId) =>
       ledgerParty(partyId).collection(ledgerEntriesCollection);
+
+  CollectionReference<Map<String, dynamic>> get bills =>
+      business.collection(billsCollection);
+
+  DocumentReference<Map<String, dynamic>> bill(String billId) =>
+      bills.doc(billId);
+
+  /// The single per-business sequence [FirebaseBillRepository.createBill]
+  /// claims a number from, inside a `runTransaction` - see that method's doc
+  /// comment for why a transaction, not a batch, is what concurrency-safety
+  /// requires here.
+  DocumentReference<Map<String, dynamic>> get billNumberCounter =>
+      business.collection(countersCollection).doc(billNumberCounterDocId);
 
   CollectionReference<Map<String, dynamic>> get payrolls =>
       business.collection(payrollsCollection);

@@ -1,0 +1,213 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../../core/attendance_cycle.dart';
+import '../../core/enums.dart';
+import '../../models/bill.dart';
+import '../../models/ledger.dart';
+import '../../repositories/repositories.dart';
+import 'firestore_codec.dart';
+import 'firestore_refs.dart';
+
+/// Firestore [BillRepository] - sales invoices to a customer, purchase bills
+/// recorded from a supplier, one engine either way (see [Bill]'s class doc
+/// comment).
+///
+/// ### Bill numbering is concurrency-safe, by construction
+///
+/// [createBill] claims [Bill.billNumber] from the single counter document at
+/// [FirestoreRefs.billNumberCounter], read and incremented inside a real
+/// `runTransaction` - **not** a `WriteBatch`. A batch has no read step: two
+/// devices racing a batched write could both read the counter as, say, `336`
+/// moments apart and both write `337`, because neither write ever looked at
+/// what the other was about to do. A transaction is different - Firestore
+/// re-runs the whole callback if the documents it read changed underneath it
+/// before it committed, so the *second* device's transaction is retried,
+/// re-reads the counter (now `337`), and correctly claims `338`. That retry
+/// is exactly the concurrency safety [Bill.billNumber]'s doc comment asks
+/// for, and it is the one thing a batch structurally cannot provide.
+///
+/// ### The bill and its ledger entry share one id
+///
+/// [createBill] posts the bill's backing [LedgerEntry] at
+/// `ledgers/{partyId}/entries/{billId}` - the *same* id as the bill
+/// document, not Firestore's own autoid. [voidBill] (and
+/// `FirebaseLedgerRepository.voidEntry`, voiding from the other direction)
+/// both rely on this: a transaction's `get()` can only address a document
+/// reference, never run a query, so without a shared id, finding "the entry
+/// this bill posted" would need either a stored `entryId` field on [Bill]
+/// (which the contract does not carry) or a query outside the transaction
+/// (which would reopen the exact race the transaction exists to close).
+class FirebaseBillRepository implements BillRepository {
+  FirebaseBillRepository(this._refs);
+
+  final FirestoreRefs _refs;
+
+  Query<Map<String, dynamic>> _billsQuery(String partyId) => _refs.bills
+      .where('partyId', isEqualTo: partyId)
+      .orderBy('billNumber', descending: true);
+
+  @override
+  Stream<List<Bill>> watchBills(String partyId) =>
+      _billsQuery(partyId).snapshots().map(_toBills);
+
+  @override
+  Future<List<Bill>> getBills(String partyId) async =>
+      _toBills(await queryTolerant(_billsQuery(partyId)));
+
+  List<Bill> _toBills(QuerySnapshot<Map<String, dynamic>> snap) => snap.docs
+      .map((d) => Bill.fromMap(d.id, d.data()))
+      .toList(growable: false);
+
+  @override
+  Future<Bill?> getBill(String id) async {
+    final snap = await getTolerant(_refs.bill(id));
+    if (!snap.exists) return null;
+    return Bill.fromMap(snap.id, dataOf(snap));
+  }
+
+  /// Creates [bill], claims its [Bill.billNumber], and posts its one backing
+  /// [LedgerEntry] - all inside one [runTransaction]. See this class's doc
+  /// comment for why the counter read-then-increment specifically needs a
+  /// transaction rather than a batch.
+  @override
+  Future<String> createBill(Bill bill) async {
+    final partyRef = _refs.ledgerParty(bill.partyId);
+    final billId = _refs.newId(_refs.bills);
+    final billRef = _refs.bill(billId);
+    final entryRef = _refs.ledgerEntries(bill.partyId).doc(billId);
+    final counterRef = _refs.billNumberCounter;
+
+    await _refs.db.runTransaction((tx) async {
+      final partySnap = await tx.get(partyRef);
+      if (!partySnap.exists) {
+        throw StateError(
+          'Ledger party ${bill.partyId} does not exist. Add the party '
+          'before billing it.',
+        );
+      }
+      final partyType = LedgerPartyType.fromCode(
+        partySnap.data()?['partyType'] as String? ?? 'worker',
+      );
+
+      final counterSnap = await tx.get(counterRef);
+      final current = counterSnap.exists
+          ? ((counterSnap.data()?['value'] as num?)?.toInt() ?? 0)
+          : 0;
+      final billNumber = current + 1;
+
+      final created = Bill(
+        id: billId,
+        partyId: bill.partyId,
+        billNumber: billNumber,
+        date: dateOnly(bill.date),
+        lineItems: bill.lineItems,
+        discount: bill.discount,
+        gstin: bill.gstin,
+        taxAmount: bill.taxAmount,
+        note: bill.note,
+        createdBy: bill.createdBy,
+      );
+
+      // See the identical guard and its reasoning in
+      // FakeBillRepository.createBill (fake_repositories.dart) - a
+      // discount larger than the subtotal makes `total` negative, which
+      // would invert the ledger direction if posted verbatim.
+      if (created.total < 0) {
+        throw StateError(
+          'Discount (₹${created.discount}) exceeds the bill subtotal '
+          '(₹${created.subtotal}). Reduce the discount before posting.',
+        );
+      }
+
+      final direction = LedgerEntryType.bill.directionFor(partyType);
+      final entry = LedgerEntry(
+        id: billId,
+        partyId: bill.partyId,
+        type: LedgerEntryType.bill,
+        amount: created.total,
+        direction: direction,
+        date: created.date,
+        refType: 'bill',
+        refId: billId,
+      );
+
+      tx.set(counterRef, {'value': billNumber});
+      tx.set(
+        billRef,
+        toFirestore({...created.toMap(), 'createdAt': serverNow()}),
+      );
+      tx.set(
+        entryRef,
+        toFirestore({...entry.toMap(), 'createdAt': serverNow()}),
+      );
+      tx.update(
+        partyRef,
+        toFirestore({
+          'balance': FieldValue.increment(entry.signedAmount),
+          'updatedAt': serverNow(),
+        }),
+      );
+    });
+
+    return billId;
+  }
+
+  /// Voids [id] and its linked [LedgerEntry] together, reversing the
+  /// balance effect in the same transaction - see
+  /// [LedgerRepository.voidEntry]'s doc comment for why an inverse
+  /// `FieldValue.increment` is safe here, and [Bill]'s class doc comment for
+  /// why the bill and its entry must never be allowed to disagree on
+  /// voided-ness.
+  @override
+  Future<void> voidBill(
+    String id, {
+    required String by,
+    required String reason,
+  }) async {
+    final billRef = _refs.bill(id);
+
+    await _refs.db.runTransaction((tx) async {
+      final billSnap = await tx.get(billRef);
+      if (!billSnap.exists) return;
+      final bill = Bill.fromMap(billSnap.id, dataOf(billSnap));
+      if (bill.isVoided) return;
+
+      final partyRef = _refs.ledgerParty(bill.partyId);
+      final entryRef = _refs.ledgerEntries(bill.partyId).doc(id);
+      final entrySnap = await tx.get(entryRef);
+      final partySnap = await tx.get(partyRef);
+
+      tx.update(
+        billRef,
+        toFirestore({
+          'voidedAt': serverNow(),
+          'voidedBy': by,
+          'voidReason': reason,
+        }),
+      );
+
+      if (entrySnap.exists) {
+        final entry = LedgerEntry.fromMap(entrySnap.id, dataOf(entrySnap));
+        if (!entry.isVoided) {
+          tx.update(
+            entryRef,
+            toFirestore({
+              'voidedAt': serverNow(),
+              'voidedBy': by,
+              'voidReason': reason,
+            }),
+          );
+          if (partySnap.exists) {
+            tx.update(
+              partyRef,
+              toFirestore({
+                'balance': FieldValue.increment(-entry.signedAmount),
+                'updatedAt': serverNow(),
+              }),
+            );
+          }
+        }
+      }
+    });
+  }
+}

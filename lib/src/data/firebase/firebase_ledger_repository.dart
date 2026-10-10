@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
+import '../../models/bill.dart';
 import '../../models/ledger.dart';
 import '../../models/worker.dart';
 import '../../repositories/repositories.dart';
@@ -192,6 +193,11 @@ class FirebaseLedgerRepository implements LedgerRepository {
   }
 
   /// Removes an entry and backs its effect out of the balance atomically.
+  ///
+  /// Refuses a bill-backed entry (`refType == 'bill'`) outright - see the
+  /// doc comment on [LedgerRepository.deleteEntry]. The security rules must
+  /// enforce the same refusal server-side; this check alone is only a
+  /// client-side guard.
   @override
   Future<void> deleteEntry(String partyId, String entryId) async {
     final partyRef = _refs.ledgerParty(partyId);
@@ -200,9 +206,15 @@ class FirebaseLedgerRepository implements LedgerRepository {
     await _refs.db.runTransaction((tx) async {
       final entrySnap = await tx.get(entryRef);
       if (!entrySnap.exists) return;
-      final party = await tx.get(partyRef);
-
       final entry = LedgerEntry.fromMap(entrySnap.id, dataOf(entrySnap));
+      if (entry.refType == 'bill') {
+        throw StateError(
+          'Entry $entryId backs a bill and cannot be deleted - void the bill '
+          'instead.',
+        );
+      }
+
+      final party = await tx.get(partyRef);
       tx.delete(entryRef);
       if (party.exists) {
         tx.update(
@@ -212,6 +224,77 @@ class FirebaseLedgerRepository implements LedgerRepository {
             'updatedAt': serverNow(),
           }),
         );
+      }
+    });
+  }
+
+  /// Reverses a posted entry without deleting it, and moves the cached
+  /// [LedgerParty.balance] by the entry's *inverse* `signedAmount` in the
+  /// same transaction - see [LedgerRepository.voidEntry]'s doc comment for
+  /// why the inverse-increment approach is safe here specifically: nothing
+  /// else touches the balance between an entry being posted and being
+  /// voided except [addEntry]/[deleteEntry] above, both of which already
+  /// move the balance by the same entry's `signedAmount` in lockstep, so the
+  /// cache can never have drifted out from under this increment.
+  ///
+  /// If the entry backs a [Bill] (`refType == 'bill'`), the linked bill is
+  /// voided in this same transaction - see [Bill]'s class doc comment for
+  /// why the two must never be allowed to disagree. The bill and its entry
+  /// share one document id by convention (see `FirebaseBillRepository`), so
+  /// finding it costs one more `tx.get()`, not a query.
+  @override
+  Future<void> voidEntry(
+    String partyId,
+    String entryId, {
+    required String by,
+    required String reason,
+  }) async {
+    final partyRef = _refs.ledgerParty(partyId);
+    final entryRef = _refs.ledgerEntries(partyId).doc(entryId);
+
+    await _refs.db.runTransaction((tx) async {
+      final entrySnap = await tx.get(entryRef);
+      if (!entrySnap.exists) return;
+      final entry = LedgerEntry.fromMap(entrySnap.id, dataOf(entrySnap));
+      if (entry.isVoided) return;
+
+      DocumentSnapshot<Map<String, dynamic>>? billSnap;
+      if (entry.refType == 'bill' && entry.refId != null) {
+        billSnap = await tx.get(_refs.bill(entry.refId!));
+      }
+
+      final party = await tx.get(partyRef);
+
+      tx.update(
+        entryRef,
+        toFirestore({
+          'voidedAt': serverNow(),
+          'voidedBy': by,
+          'voidReason': reason,
+        }),
+      );
+      if (party.exists) {
+        tx.update(
+          partyRef,
+          toFirestore({
+            'balance': FieldValue.increment(-entry.signedAmount),
+            'updatedAt': serverNow(),
+          }),
+        );
+      }
+
+      if (billSnap != null && billSnap.exists) {
+        final bill = Bill.fromMap(billSnap.id, dataOf(billSnap));
+        if (!bill.isVoided) {
+          tx.update(
+            billSnap.reference,
+            toFirestore({
+              'voidedAt': serverNow(),
+              'voidedBy': by,
+              'voidReason': reason,
+            }),
+          );
+        }
       }
     });
   }

@@ -77,6 +77,8 @@ SeedBundle todayTestSeed({DateTime? today}) {
     parties: const [],
     ledgerEntries: const {},
     lockedCycleKeys: const {},
+    bills: const {},
+    billCounter: 0,
   );
 }
 

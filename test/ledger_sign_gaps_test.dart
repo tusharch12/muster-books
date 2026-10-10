@@ -369,16 +369,21 @@ void main() {
   group('the seeded demo data', () {
     final seed = buildSeed(today: DateTime(2026, 10, 7));
 
-    test('every seeded balance equals the signed sum of that party\'s entries',
+    test(
+        'every seeded balance equals the signed sum of that party\'s '
+        'non-voided entries',
         () {
       for (final party in seed.parties) {
         final entries = seed.ledgerEntries[party.id] ?? const <LedgerEntry>[];
         expect(
           party.balance,
-          _balanceOf(entries),
+          _balanceOf(entries.where((e) => !e.isVoided).toList()),
           reason: 'LedgerParty.balance is a cache. ${party.id} would show a '
               'figure its own statement does not add up to, and the demo is '
-              'what people judge the numbers by.',
+              'what people judge the numbers by. A voided entry (the seed '
+              'now carries one, on cust_2, to exercise the void UI) must be '
+              'excluded the same way `FakeStore.balanceOf` excludes it at '
+              'read time - see `LedgerParty.balance`\'s doc comment.',
         );
       }
     });
