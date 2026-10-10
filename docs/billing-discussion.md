@@ -1,6 +1,11 @@
 # Billing — discussion document
 
-**Status: nothing is decided.** This document exists to help you decide.
+**Status (2026-10-10): sales billing to customers is CONFIRMED.** The owner's
+client has signed off. Six decisions are now locked — see **section 10**. One
+large piece — bill numbering — is still open and must not be read as settled.
+This document no longer hedges Fork 1 with "if this proceeds" language; where
+that phrasing still appears below in older sections, treat it as superseded by
+section 10.
 
 **Revision note (this version).** The first draft of this document was written
 before some of the code changed. Three things are different now, and this
@@ -18,10 +23,18 @@ version has been corrected against the code as it actually stands:
 4. **The owner has sent four screenshots of another app**, showing the UX
    shape of customer billing they are pointing at: a receivables dashboard, a
    three-tab party screen (Bills / Deposits / Ledger), and a merged statement
-   view. This does **not** decide Fork 1 — whether sales billing is even
-   happening is still unconfirmed, pending the owner's conversation with their
-   client. It is captured precisely in the new **section 9**, mapped against
-   what is already built, so the decision is fast whenever it comes.
+   view. This document captured it precisely in **section 9**, mapped against
+   what is already built. At the time it was written, this did not decide
+   Fork 1. It now has — see point 5 below.
+5. **(2026-10-10) The owner's client has confirmed sales billing to
+   customers is happening.** Fork 1 is closed. Five more decisions came back
+   from the owner in the same round, and one derived decision was added to
+   match existing precedent in this app. All six are recorded in the new
+   **section 10**, and the forks they close (1, 2, 3, 6) are marked RESOLVED
+   in section 4 itself. Fork 5 (bill numbering) is explicitly **not** among
+   them — it stays open, and a provisional, non-GST-legal default is being
+   built in the meantime. Do not read Fork 5 as settled anywhere in this
+   document.
 
 ---
 
@@ -1122,44 +1135,72 @@ changes the build.
 
 ---
 
-### Fork 1 — Who are you billing? *(biggest impact)*
+### Fork 1 — Who are you billing? *(biggest impact)* — ✅ RESOLVED (2026-10-10): 1a
+
+**The owner's client has confirmed. Sales billing to customers is happening.**
+This is no longer a guess and no longer conditional on anything. See section
+10, decision 1.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **1a. Customers** — you sell, they owe you money | Full feature. New `customer` party type, `Customer`, `Invoice`, `InvoiceLine`, numbering, PDF. The largest of the four. |
-| **1b. Suppliers** — you record bills you receive | This **is** feature 3. Billing as a separate feature disappears, and we should discuss what feature 2 should be instead. |
-| **1c. Workers** — payslips and advance statements | Small. Mostly a PDF of data `PayrollResult` already computes, over a ledger whose signs are now trustworthy. Could ship in days. |
-| **1d. Both customers and suppliers** | 1a, built so suppliers reuse the same engine. Biggest total scope, but no duplicated balance logic. |
+| **1a. Customers** — you sell, they owe you money | **This is the confirmed answer.** Full feature. New `customer` party type, numbering, bills, PDF. The largest of the four — and it is the one being built. |
+| ~~1b. Suppliers~~ | Not the answer. Suppliers remain feature 3, unchanged, and billing is additional to it, not a replacement for it. |
+| ~~1c. Workers~~ | Not the answer. |
+| ~~1d. Both customers and suppliers~~ | Not what was confirmed, though nothing here prevents extending the same engine to suppliers later — see decision 2 on symmetric GST treatment, which already does this for purchase bills. |
 
 ---
 
-### Fork 2 — Is a bill a *document* or just a *ledger line*?
+### Fork 2 — Is a bill a *document* or just a *ledger line*? — ✅ RESOLVED (2026-10-10): 2b
+
+**This is resolved to 2b, as a consequence of the six locked decisions, not
+as a separate question the owner was asked in these words.** A bill that
+carries a GSTIN field, a structured payment mode, a void-with-reason
+mechanism, and — per the latest clarification — its own line items and a
+bill-level discount, is a document with an identity, not an unlabelled
+ledger note. The tech-lead pass is building exactly this: a `Bill` model
+with a `lineItems` list and a nullable discount, not a single typed amount.
+See section 10, decisions 1–6, and the addendum on line items and discount.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **2a. Ledger line only** — "Sharma Traders, ₹10,620, 7 Oct" with a note, no printable bill | **Smallest possible, and cheaper than it was.** The existing engine already does this, and now that the sign convention is settled the balance it shows is unambiguous. No numbering, no GST, no PDF. Could ship in about a week. |
-| **2b. Full invoice document** — numbered, line items, printable, shareable | The real feature. Brings in numbering (2.2), GST (2.10), PDF (2.16) and draft/issue states (2.1). |
-| **2c. Both** — quick ledger entries for cash sales, full invoices when needed | Flexible and realistic, but means two entry paths and two mental models for you to keep straight. |
+| ~~2a. Ledger line only~~ | Not the answer. A plain ledger note has no bill number, no line items and nothing to void — none of which fit the decisions below. |
+| **2b. Full invoice document** — numbered, line items, printable, shareable | **This is the confirmed shape.** Brings in numbering (2.2 — still open, see Fork 5), GST as a reference field only (2.10, narrowed — see decision 2), PDF (2.16) and line items + discount (see the addendum below). Draft/issue states are explicitly **not** part of this — decision 5 says bills post immediately, with no draft step. |
+| ~~2c. Both~~ | Not the answer. |
 
-**New evidence (2026-10-10), not a decision.** The reference screenshots the
-owner sent show numbered bills ("Bill #337") as something you tap into and
-come back to — a persistent, addressable document, not a one-line note with
-no identity. That leans hard toward **2b**. It is evidence of what the owner
-likes the *shape* of, not a confirmed decision — the reference is someone
-else's app, shown to point at a UX, and it does not by itself commit to GST
-fields, numbering rules or draft/issue states. See section 9.3 for exactly
-what this evidence does and does not tell us.
+**What is still evidence, not confirmed, from the reference screenshots
+(2026-10-10 original note, kept for the record):** numbered bills ("Bill
+#337") as something you tap into and come back to pointed toward 2b before
+it was confirmed. See section 9.3 for what that evidence did and did not
+tell us at the time — it is superseded now by the decision above, but kept
+so the reasoning trail is not lost.
 
 ---
 
-### Fork 3 — What is your GST position?
+### Fork 3 — What is your GST position? — ✅ RESOLVED (2026-10-10), partially: the *build* question, not the *legal* one
+
+**The owner answered what the GST field should do, not what their GST
+registration status is.** Those are two different questions, and only the
+first one is closed. Read this carefully — see decision 2 and the
+compliance-gap note in section 10.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **3a. Not registered** | **Tax engine disappears.** No GSTIN, no HSN, no CGST/SGST split, no place of supply. Cuts the invoice work by roughly a third. |
-| **3b. Registered, composition scheme** | Almost as small as 3a, plus the mandatory "not eligible to collect tax" line on every bill of supply. |
-| **3c. Registered, regular, one state and mostly one tax rate** | Moderate. Tax rate per line, CGST/SGST split, GSTIN and state code added to `BusinessSettings` (neither exists today) and to each customer. |
-| **3d. Registered, regular, multiple rates and inter-state sales** | **Largest tax scope.** HSN/SAC per item, place of supply, automatic IGST vs CGST+SGST, GST summary reports. |
+| **3a. Not registered** | Not confirmed either way. See the note below. |
+| **3b. Registered, composition scheme** | Not confirmed either way. |
+| ~~3c. Registered, regular, one state and mostly one tax rate~~ | **Explicitly ruled out.** No tax-rate-per-line, no CGST/SGST split is being built. |
+| ~~3d. Registered, regular, multiple rates and inter-state sales~~ | **Explicitly ruled out.** No HSN/SAC, no place of supply, no IGST logic is being built. |
+| **New — "reference field only"** (not one of the original four) | **This is what was actually decided.** A GSTIN field and a tax-amount field appear on a bill, for record-keeping. Nothing is computed from them: no rate engine, no HSN, no CGST/SGST/IGST split, no place-of-supply logic. Present symmetrically on a sales bill to a customer **and** a purchase bill recorded from a supplier. |
+
+**Why this is only half-closed.** Closing the tax-*engine* question (no
+rate math, ever, in this build) does not answer whether the owner is
+actually GST-registered — and if they are, a bill with a manually-typed tax
+amount and no Rule 46 fields (HSN, place of supply, CGST/SGST split) is
+**not a valid tax invoice**. This was asked directly as question 2 in
+section 9's question list and was **not** answered this round. It must be
+revisited with the owner — and ideally their CA — before the app is used
+to issue real tax invoices, if the business is GST-registered. See section
+10 for the full statement of this gap; do not treat Fork 3 as fully closed
+anywhere else in this document.
 
 ---
 
@@ -1174,36 +1215,75 @@ what this evidence does and does not tell us.
 
 ---
 
-### Fork 5 — How many devices will create bills, and must numbers be gapless?
+### Fork 5 — How many devices will create bills, and must numbers be gapless? — ⚠️ STILL OPEN (2026-10-10)
+
+**This is the one fork from this round that was NOT answered.** It must not
+be allowed to look resolved. Everything else closed in this round — this did
+not. See section 10 for why this matters more now, not less: decision 5
+confirms a normal user posts bills directly (not just an admin), which is
+exactly the "second device" risk this fork was written to catch.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **5a. One device only** | Simple local counter. Free. But if you ever add a second device, duplicate numbers appear **silently** — we will not be able to warn you. Note this gets riskier once a second person can log in (Fork 6). |
+| **5a. One device only** | Simple local counter. Free. But if you ever add a second device, duplicate numbers appear **silently** — we will not be able to warn you. This is now **riskier**, not safer, than when this fork was first written — a normal user can now post a bill from their own device, which is a second device by definition. |
 | **5b. Several devices, and numbers must be gapless** | The number is claimed from the server when you issue. **Means you must be online to issue a bill** — bad at a shop counter. |
 | **5c. Several devices, and a per-device prefix is acceptable** | Works fully offline, never collides (`A-045`, `B-045`). Whether this satisfies the "consecutive series" rule is a question for your CA, not for us. |
-| **5d. No numbering needed at all** | Only possible together with 2a (ledger line only), or if you are not GST-registered (3a). Removes the hardest technical problem in this document. |
+| **5d. No numbering needed at all** | No longer available — decision 1/2 above confirm a bill is a document (Fork 2 = 2b), which needs a number. |
+
+**What is actually being built right now, as a stopgap, flagged as
+provisional.** The parallel tech-lead pass is implementing the simplest
+safe-for-one-device option — a plain sequential counter, closest to 5a —
+explicitly **not** claimed to be GST-legal as built. It has not been
+through financial-year reset logic, multi-device conflict handling, or any
+of the Rule 46 numbering requirements in section 2.2. This is a real
+compliance gap, not a cosmetic one, and it sits on top of the still-open
+registration question from Fork 3. **Both gaps must be closed with the
+owner — and ideally their CA — before this app is used to issue a real tax
+invoice**, if the business turns out to be GST-registered.
 
 ---
 
-### Fork 6 — What may a normal user do with a bill? *(new — roles have just landed)*
+### Fork 6 — What may a normal user do with a bill? *(new — roles have just landed)* — ✅ RESOLVED (2026-10-10): close to 6c, and the `canCreateBills`/`canRecordLedgerEntries` contradiction is now resolved
+
+**The contradiction flagged below, between `canCreateBills` and
+`canRecordLedgerEntries`, is resolved.** Bills and payments post immediately
+behind a confirm dialog — there is no draft/review step. Combined with
+`canCreateBills` already being the owner's settled design for a normal user
+(see decision 5 in section 10), a normal user creates and posts bills and
+payments on customer/supplier accounts directly, the same as an admin, with
+one exception: **voiding is admin-only** (see decision 6 — and note that
+decision is a *derived* one, not something the owner was asked in these
+words).
+
+The resolution: `canRecordLedgerEntries` now governs **only** the
+pre-existing worker-ledger entries — advance, fine, deduction — unchanged,
+admin-only, exactly as before. Billing entries on customer/supplier accounts
+(bills, payments, credit notes) are governed by `canCreateBills` instead,
+which is true for a normal user. These are two different capabilities
+covering two different kinds of entry; neither one is "wrong" any more, and
+the "handing out or taking in cash" reasoning behind `canRecordLedgerEntries`
+still applies, narrowed to the worker-ledger case it was written for. This
+split is being implemented in `lib/src/core/roles.dart` by the parallel
+tech-lead pass — the decision is recorded here; the exact code shape is
+theirs to land.
 
 Admin does everything; that part is settled. Two other things are already
 settled in `roles.dart` and are **not** being reopened here: a normal user
 **cannot see wage rates** (`canViewWages` is false), and a normal user
 **can see ledger balances** (`canViewLedger` is true).
 
-What is genuinely open is the one pair the code currently contradicts itself
-on: a normal user is meant to raise bills (`canCreateBills`), but may not write
-to the ledger (`canRecordLedgerEntries` is false) — and issuing a bill posts a
-ledger entry. See 3.5. Do not assume "same as admin"; that is the assumption
-this fork exists to stop.
+*(Original framing, kept for the record — the contradiction below is the one
+just resolved above.)* What was genuinely open was the one pair the code
+contradicted itself on: a normal user is meant to raise bills
+(`canCreateBills`), but may not write to the ledger (`canRecordLedgerEntries`
+is false) — and issuing a bill posts a ledger entry. See 3.5.
 
 | Option | Consequence for scope |
 | --- | --- |
-| **6a. Draft only.** A normal user builds the bill; only an admin issues it. | Adds a `createdBy` and an `issuedBy` actor string to each invoice, plus a review screen. **Resolves the ledger conflict completely** — nothing a normal user does touches a balance, so `canRecordLedgerEntries` can stay false and mean exactly what it says. Also the only option where a serial number is never claimed by a non-admin, so Fork 5a ("one device") stays safe with two people. |
-| **6b. Create and issue a bill, but not record payments, not void, not credit-note.** | Treats issuing as a billing action that posts its own ledger entry, and keeps money *coming in* with the admin. Needs `canRecordLedgerEntries`' meaning narrowed in code, or a new `canReceivePayments` capability. Our **guess** at what was intended — stated as a guess, because the code does not say it. |
-| **6c. Create, issue and take payments; still cannot void or credit-note.** | A normal user runs the whole sales cycle; only the legally-weighted reversals stay with the admin. Most useful at a counter. Requires accepting that a non-admin consumes legal serial numbers — so re-answer Fork 5 too. |
-| **6d. Full billing rights — same as admin, including void and credit note.** | No extra model. But the legally-weighted actions (2.5, 2.6) are then performed by someone whose permission is **client-side only** until `firestore.rules` is restructured for multiple users. We would advise against this one until the rules catch up. |
+| ~~6a. Draft only.~~ | Not the answer. Decision 5 explicitly rules out a draft/review step — bills post immediately behind a confirm dialog. |
+| ~~6b. Create and issue, but not record payments.~~ | Not the answer. Decision 5 says "bills **and payments**" post directly — a normal user is not blocked from recording a payment. |
+| **6c. Create, issue and take payments; still cannot void or credit-note.** | **Closest confirmed answer for voiding** — see decision 6: voiding is admin-only. Note: the owner's answer did not separately address credit notes by name. This document treats a credit note as a billing entry on a party account like a bill or payment (postable by a normal user), but flags that as a reading, not a line the owner confirmed word for word — worth a one-line confirmation before relying on it. |
+| ~~6d. Full billing rights, including void.~~ | Not the answer. Decision 6 keeps voiding admin-only, matching the existing payroll-unlock precedent (`lockedAt`/`lockedBy`/`unlock`). |
 
 **New evidence (2026-10-10).** The reference screenshots show "New bill" and
 "Add payment" as single-tap actions with no visible approval step — the bill
@@ -1668,3 +1748,283 @@ needs no field at all. Ask directly — see the questions below.
    want your staff's screen to work the same way, or do you want a check step
    where you look at a bill before it counts? This is Fork 6, and it is the one
    decision in this document we have deliberately not made for you.
+
+---
+
+## 10. Locked decisions (2026-10-10)
+
+**This section is the formal record. It is not a re-derivation of anything
+above — the forks in section 4 were already updated in place to point back
+here, and that cross-referencing is deliberate: a reader skimming the forks
+should see RESOLVED or STILL OPEN without having to come down to this
+section first.**
+
+The owner's client has confirmed sales billing to customers is happening.
+Six decisions came back from that conversation and the follow-up on it.
+Five are the owner's direct answers. One (decision 6, voiding) is **derived**
+to match an existing pattern in this app, not something the owner was asked
+in these words — it is marked as such, and it is less certain than the other
+five. One large question (bill numbering, Fork 5) remains open and is
+**not** one of the six — it is listed separately at the end of this section
+so it cannot be mistaken for settled.
+
+A tech-lead pass is building the actual contract for this in parallel (a
+`customer` party type, a `PaymentMode` enum, a void mechanism, a `Bill`
+model with line items). This document records the decisions the contract
+must satisfy, not the field names it lands on.
+
+### Decision 1 — Sales billing to customers is happening
+
+**Closes Fork 1.** No longer a guess, no longer conditional on anything.
+The owner's client has signed off. Every place in this document that used
+to hedge with "if this proceeds" or "pending confirmation" on Fork 1 is
+superseded by this line.
+
+**Nothing remains open against this one.**
+
+### Decision 2 — GST is a reference field only, no tax calculation
+
+A GSTIN field and a tax-amount field appear on a bill, for record-keeping.
+Both are typed in by hand. Neither is computed from anything, and neither
+is validated against the other.
+
+Explicitly **not** built: CGST/SGST/IGST split, HSN/SAC codes, a tax-rate
+engine, place-of-supply logic. **Closes Fork 3 at the "just show it" end —
+explicitly NOT 3c or 3d.**
+
+Symmetric treatment: the GSTIN and tax-amount fields appear the same way on
+**both** a sales bill issued to a customer **and** a purchase bill recorded
+from a supplier. Neither side gets a rate engine the other doesn't.
+
+**What remains open against this one — read this carefully.** Closing the
+tax-*engine* question (no rate math, ever, in this build) is not the same as
+confirming the owner's actual GST registration status. The owner answered
+*what the GST field should do*. They did not answer *whether their business
+is GST-registered for real* — that was asked directly as question 2 in
+section 9's question list, and it was not answered this round. If the
+business turns out to be GST-registered, a bill with a hand-typed tax amount
+and none of the Rule 46 fields (HSN, place of supply, CGST/SGST split) is
+**not a valid tax invoice** — see section 2.10 and section 6's law-vs-
+preference table. This is a genuine compliance question, not a nice-to-have,
+and it must be asked again, by name, before this app is used to issue real
+tax invoices. See the numbering gap below — the two questions compound.
+
+### Decision 3 — Payment mode is a structured field
+
+Cash, UPI, Bank, Cheque — a fixed set, not free text. This closes the small
+gap flagged in section 9.2: `LedgerEntry.note` today has no structured mode
+field, which means "how much did I receive by UPI this month" cannot be
+answered by filtering. A nullable `paymentMode`-shaped field fixes that.
+
+**Nothing remains open against this one**, beyond the ordinary implementation
+detail of where exactly the field lives (the tech-lead pass's business, not
+this document's).
+
+### Decision 4 — Total payable/receivable = billed − paid − credit notes
+
+The owner's first phrasing ("billed minus paid") omitted credit notes.
+Confirmed on follow-up: credit notes reduce the figure, the same way a
+payment would. **This is not a new formula.** It is the existing
+full-signed-balance convention from section 3.1, restated: the dashboard
+figure (section 9.1's "Total receivable", section 9.6's proposed "Total
+payable") must be the real running balance — sum of every entry's
+`signedAmount`, including credit notes — not "billed minus paid" with
+credit notes left out.
+
+**Nothing remains open against this one.**
+
+### Decision 5 — Bills and payments post immediately, no draft step
+
+A bill or a payment posts behind a confirm dialog and takes effect at once.
+There is no draft/review state in between.
+
+**Closes Fork 6**, in combination with the role matrix. `canCreateBills` in
+`lib/src/core/roles.dart` was already designed, by the owner's own earlier
+sign-off recorded in that file's doc comments, to be `true` for a normal
+user once billing screens exist to grant it against — this decision is what
+finally grants it. Combined with "no draft step", this means: **a normal
+user creates and posts bills and payments on customer/supplier accounts
+directly, not just an admin.**
+
+The `canCreateBills` / `canRecordLedgerEntries` contradiction flagged in
+section 3.5 — a normal user was meant to raise bills but could not write to
+the ledger, and raising a bill posts a ledger entry — is resolved as
+follows:
+
+- `canRecordLedgerEntries` governs **only** the pre-existing worker-ledger
+  entries (advance, fine, deduction). **Unchanged.** Still admin-only.
+- Billing entries on customer/supplier accounts (bills, payments, credit
+  notes) are governed by `canCreateBills` instead, which is now true for a
+  normal user.
+
+The parallel tech-lead pass is implementing exactly this split in
+`lib/src/core/roles.dart`. This document records the decision; the code is
+theirs.
+
+**One loose end, not a new decision, worth a one-line confirmation:** the
+owner's answer covered "bills and payments". It did not separately name
+credit notes. This document treats a credit note as a billing entry like
+any other (postable by a normal user, the same as a bill or a payment), on
+the grounds that decision 6 (voiding) is the only place a line was drawn
+between admin and normal-user action — but that is this document's reading,
+not a sentence the owner said. Worth confirming before relying on it in a
+permission test.
+
+### Decision 6 — No deleting bills or payments once posted; only voiding, and voiding is admin-only
+
+**This decision is derived, and is less certain than the five above. Flag
+it for the owner to confirm, do not treat it as equally settled.**
+
+Once a bill or a payment is posted, it cannot be deleted. It can only be
+**voided**. Voiding requires a reason and is restricted to `Role.admin`.
+This is scoped specifically to bill and payment entries on customer/supplier
+accounts.
+
+Why this is a derivation, not a direct answer: the owner was not explicitly
+asked "who may void a bill, and must it require a reason". This is matched
+to the existing payroll-unlock precedent already built and shipped in this
+app — `PayrollResult` locking (`lockedAt` / `lockedBy`) and
+`PayrollRepository.unlock`, which already requires a reason and is already
+admin-only (see `lib/src/repositories/repositories.dart`,
+`Future<void> unlock(... {required String by, required String reason})`).
+The reasoning: this app already has exactly one precedent for "an
+irreversible-looking action that must still be reversible by someone
+accountable, with a reason recorded" and billing's void mechanism is the
+same shape of problem. Matching it is the safest default, not a confirmed
+instruction.
+
+The **existing** worker-ledger entries (advance, fine, deduction) are
+**unchanged** — they keep today's delete behaviour
+(`LedgerRepository.deleteEntry`). This is new policy for billing entries
+only; nothing about the worker ledger moves.
+
+**What remains open against this one:** whether the owner actually wants
+void restricted to admin, and whether they want a reason mandatory every
+time, or only above some amount. Ask directly before this ships, the way
+every other derived-not-asked item in this document has been flagged.
+
+### Addendum — a bill is itemised, with an optional bill-level discount
+
+Received after the five decisions above, and folded in here because it
+changes what "a bill" means structurally, which affects the acceptance
+criteria below.
+
+A bill is **not** a single typed amount. It carries **line items** — each
+with a description, quantity, rate and a line amount — the same shape as
+the item-master discussion in section 2.11. A bill may optionally carry a
+**discount**, applied once, at the **bill level**, not per line. The bill's
+overall amount is **derived**: sum of line amounts, minus the discount if
+any. Nothing is typed directly into a "total" field.
+
+The tech-lead pass is building `Bill.lineItems` (a `BillLineItem` list:
+description / quantity / rate / line amount) plus a nullable discount
+field on `Bill` itself.
+
+GST/tax-amount is unaffected by this and stays exactly as decision 2
+describes: a manually-typed reference field, calculated from nothing —
+not from the line items, not from the discount, not from each other.
+
+### What is NOT decided — do not let this get lost
+
+**Bill numbering is still open. This is Fork 5, and it was not answered
+this round.** The owner has not confirmed:
+
+- whether bill numbers need to be gapless,
+- how a conflict between two devices issuing bills at the same time is
+  handled,
+- anything about GST-series requirements (financial-year reset, prefix
+  format, the ≤16-character rule) — see section 2.2.
+
+The parallel tech-lead pass is building the simplest safe default — a plain
+sequential counter — and it is explicitly flagged by that pass as
+**provisional and not GST-legal as built**. Do not read the existence of a
+working counter as the owner having answered Fork 5. It has not been
+through financial-year reset logic or multi-device conflict handling, and
+it is closest to Fork 5a ("one device"), which decision 5 above makes
+riskier, not safer — a normal user can now post a bill from their own
+device, which is a second device by definition.
+
+This compounds with the open half of decision 2: if the owner's business is
+GST-registered for real, both the numbering shape **and** the tax fields on
+a bill fail Rule 46 as currently planned. **This must be revisited with the
+owner — and this is a question for their accountant, not for us — before
+the app is used to issue a real tax invoice.** Section 9's question 2 asked
+this directly and remains unanswered. Do not let a working, shipped counter
+be mistaken for a legally sufficient one.
+
+### Acceptance criteria (QA-testable)
+
+Each statement below is a starting state, an action, and an observable
+outcome, following this document's own rule for what counts as acceptance
+criteria. They use the app's actual sign convention, stated once more for
+clarity: **a positive party balance means the party owes the business; a
+negative balance means the business owes the party.**
+
+1. **Sales bill increases what a customer owes.** Given a customer party
+   with balance ₹0, when a bill for ₹10,620 is posted to their account, then
+   the party's balance becomes **+₹10,620** — the customer now owes the
+   business ₹10,620 more.
+2. **Purchase bill increases what the business owes a supplier.** Given a
+   supplier party with balance ₹0, when a purchase bill for ₹10,620 is
+   recorded against their account, then the party's balance becomes
+   **−₹10,620** — the business now owes the supplier ₹10,620 more. Note
+   that a "bill" entry moves the raw balance in opposite directions for a
+   customer versus a supplier, by the design already settled in section
+   3.1: both events increase the amount outstanding between the business
+   and the party; only the sign differs, because the convention is fixed to
+   "positive = owed to the business" and the two parties are owed money in
+   opposite directions.
+3. **Payment reduces what a customer owes.** Given a customer at
+   **+₹10,620**, when a payment of ₹5,000 is recorded against their
+   account, then the balance becomes **+₹5,620** — the customer owes
+   ₹5,000 less.
+4. **Payment reduces what the business owes a supplier.** Given a supplier
+   at **−₹10,620**, when a payment of ₹5,000 is recorded against their
+   account, then the balance becomes **−₹5,620** — the business owes
+   ₹5,000 less. (The balance moves toward zero in both 3 and 4, even though
+   it starts from opposite signs.)
+5. **Credit note reduces what the business owes a supplier.** Given a
+   supplier at **−₹10,620**, when a credit note for ₹1,180 is posted to
+   their account, then the balance becomes **−₹9,440** — the business owes
+   ₹1,180 less, moving the balance toward zero the same way a payment would
+   (decision 4).
+6. **Dashboard figure matches the real signed balance.** Given a customer
+   with one bill of ₹10,620, one payment of ₹2,000 and one credit note of
+   ₹1,180, when the "amount due" figure for that customer is read, then it
+   equals exactly **₹7,440** (10,620 − 2,000 − 1,180) — the sum of
+   `signedAmount` over every entry, not "billed minus paid" with the credit
+   note left out.
+7. **Voiding removes the effect but not the record.** Given a posted bill
+   of ₹10,620 on a customer account (balance now +₹10,620), when an admin
+   voids the bill with a reason, then the party's balance returns to
+   **₹0**, the original bill entry is **not deleted**, it remains visible
+   in the bill's history marked as voided, and the void reason is visible
+   alongside it.
+8. **A normal user can post a bill or a payment.** Given a signed-in
+   `Role.user` session, when they create a bill on a customer account or
+   record a payment on a supplier account and confirm it, then the write
+   succeeds immediately — no approval step, no admin required.
+9. **A normal user cannot void anything.** Given a signed-in `Role.user`
+   session and a previously-posted bill, when they attempt to void it, then
+   the action is refused — the control is unavailable or the write is
+   rejected. Only `Role.admin` can void a bill or a payment.
+10. **A normal user cannot touch an existing worker-advance entry.** Given a
+    signed-in `Role.user` session and a posted worker-ledger entry (advance,
+    fine or deduction), when they attempt to delete or edit it, then the
+    action is refused exactly as it is today — this is unchanged by any
+    decision in this section.
+11. **GSTIN and tax-amount never block posting.** Given a bill with no
+    GSTIN entered and no tax amount entered, when the bill is posted, then
+    the post succeeds on both a customer bill and a supplier bill — these
+    two fields are optional reference data, never required, never
+    validated against each other or against the line items.
+12. **A bill's total is the sum of its line items.** Given a bill with
+    three line items of ₹2,000, ₹3,500 and ₹1,200 and no discount, when
+    the bill is saved, then its total is exactly **₹6,700** — the sum of
+    the line amounts, with no separately-typed total field overriding it.
+13. **A discount reduces the posted amount, not just the displayed one.**
+    Given a bill with line items summing to ₹6,700 and a bill-level
+    discount of ₹700, when the bill is posted, then the ledger entry
+    recorded against the party is for **₹6,000** — the post-discount
+    total — not ₹6,700. The discount is applied once, at the bill level,
+    before the amount reaches the ledger.
