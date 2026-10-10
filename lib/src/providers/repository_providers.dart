@@ -5,6 +5,7 @@ import '../data/fakes/fake_auth_directory.dart';
 import '../data/fakes/fake_repositories.dart';
 import '../data/fakes/fake_store.dart';
 import '../data/fakes/seed_data.dart';
+import '../data/firebase/firebase_repositories.dart';
 import '../repositories/repositories.dart';
 import 'payroll_source.dart';
 import 'real_payroll_source.dart';
@@ -133,3 +134,58 @@ final roleProvider = Provider<Role>((ref) {
   final session = ref.watch(sessionProvider).valueOrNull;
   return session?.role ?? Role.admin;
 });
+
+// -----------------------------------------------------------------------
+// Firestore - every bizId-scoped repository rebuilt from one place
+// -----------------------------------------------------------------------
+//
+// `FirebaseRepositories.forBusiness(bizId)` builds all nine repositories
+// together because they share one `FirestoreRefs`; this provider is the
+// single point that re-derives the bundle whenever the signed-in business
+// changes, so `main.dart` only has to override eight thin providers below
+// instead of re-deriving `bizId` eight times.
+//
+// Null before anyone is signed in. Every provider that reads this is a
+// bizId-scoped repository, which - per `roleProvider`'s doc comment just
+// above - is never actually watched before `AuthGate` has already replaced
+// the login screen with a signed-in one. The null case therefore throws
+// rather than returning a usable fallback: reading a business repository
+// with no business signed in is a bug to surface immediately, not a state
+// worth quietly tolerating.
+final firebaseRepositoriesProvider = Provider<FirebaseRepositories?>((ref) {
+  final bizId = ref.watch(sessionProvider).valueOrNull?.bizId;
+  if (bizId == null) return null;
+  return FirebaseRepositories.forBusiness(bizId);
+});
+
+FirebaseRepositories _requireFirebaseRepositories(Ref ref) =>
+    ref.watch(firebaseRepositoriesProvider) ??
+    (throw StateError(
+      'No signed-in business - a bizId-scoped repository was read before '
+      'AuthGate established a session. This should not be reachable from '
+      'the running app.',
+    ));
+
+/// Points every bizId-scoped provider above at Firestore instead of the
+/// fakes, plus the session repository itself. Pass to `ProviderScope`'s
+/// `overrides:` in `main.dart` once `FirebaseRepositories.initialize()` has
+/// run - see that file.
+List<Override> firebaseOverrides() => [
+      sessionRepositoryProvider.overrideWithValue(firebaseSession()),
+      userRepositoryProvider
+          .overrideWith((ref) => _requireFirebaseRepositories(ref).users),
+      workerRepositoryProvider
+          .overrideWith((ref) => _requireFirebaseRepositories(ref).workers),
+      attendanceRepositoryProvider.overrideWith(
+          (ref) => _requireFirebaseRepositories(ref).attendance),
+      settingsRepositoryProvider.overrideWith(
+          (ref) => _requireFirebaseRepositories(ref).settings),
+      holidayRepositoryProvider.overrideWith(
+          (ref) => _requireFirebaseRepositories(ref).holidays),
+      ledgerRepositoryProvider
+          .overrideWith((ref) => _requireFirebaseRepositories(ref).ledger),
+      billRepositoryProvider
+          .overrideWith((ref) => _requireFirebaseRepositories(ref).bills),
+      payrollRepositoryProvider
+          .overrideWith((ref) => _requireFirebaseRepositories(ref).payroll),
+    ];
