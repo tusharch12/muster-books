@@ -15,6 +15,13 @@ version has been corrected against the code as it actually stands:
 3. **Login roles have just landed** (admin and normal user), in parallel with
    this document. They create one new decision — see Fork 6 — and they create
    one conflict with billing that we cannot resolve on our own. See 3.5.
+4. **The owner has sent four screenshots of another app**, showing the UX
+   shape of customer billing they are pointing at: a receivables dashboard, a
+   three-tab party screen (Bills / Deposits / Ledger), and a merged statement
+   view. This does **not** decide Fork 1 — whether sales billing is even
+   happening is still unconfirmed, pending the owner's conversation with their
+   client. It is captured precisely in the new **section 9**, mapped against
+   what is already built, so the decision is fast whenever it comes.
 
 ---
 
@@ -1134,6 +1141,15 @@ changes the build.
 | **2b. Full invoice document** — numbered, line items, printable, shareable | The real feature. Brings in numbering (2.2), GST (2.10), PDF (2.16) and draft/issue states (2.1). |
 | **2c. Both** — quick ledger entries for cash sales, full invoices when needed | Flexible and realistic, but means two entry paths and two mental models for you to keep straight. |
 
+**New evidence (2026-10-10), not a decision.** The reference screenshots the
+owner sent show numbered bills ("Bill #337") as something you tap into and
+come back to — a persistent, addressable document, not a one-line note with
+no identity. That leans hard toward **2b**. It is evidence of what the owner
+likes the *shape* of, not a confirmed decision — the reference is someone
+else's app, shown to point at a UX, and it does not by itself commit to GST
+fields, numbering rules or draft/issue states. See section 9.3 for exactly
+what this evidence does and does not tell us.
+
 ---
 
 ### Fork 3 — What is your GST position?
@@ -1188,6 +1204,17 @@ this fork exists to stop.
 | **6b. Create and issue a bill, but not record payments, not void, not credit-note.** | Treats issuing as a billing action that posts its own ledger entry, and keeps money *coming in* with the admin. Needs `canRecordLedgerEntries`' meaning narrowed in code, or a new `canReceivePayments` capability. Our **guess** at what was intended — stated as a guess, because the code does not say it. |
 | **6c. Create, issue and take payments; still cannot void or credit-note.** | A normal user runs the whole sales cycle; only the legally-weighted reversals stay with the admin. Most useful at a counter. Requires accepting that a non-admin consumes legal serial numbers — so re-answer Fork 5 too. |
 | **6d. Full billing rights — same as admin, including void and credit note.** | No extra model. But the legally-weighted actions (2.5, 2.6) are then performed by someone whose permission is **client-side only** until `firestore.rules` is restructured for multiple users. We would advise against this one until the rules catch up. |
+
+**New evidence (2026-10-10).** The reference screenshots show "New bill" and
+"Add payment" as single-tap actions with no visible approval step — the bill
+or payment appears, fully formed, the moment the FAB is tapped. This does
+**not** resolve this fork — the reference is a single-user app and says
+nothing about a second role — but it is one data point worth weighing: if the
+owner wants their staff's screen to *feel* like this reference, a hard
+draft-only stop (**6a**) sits uneasily against that feel, because a normal
+user's bill would visibly not be "done" the way every bill in this reference
+is. That tilts the field slightly away from 6a, without settling it. See
+section 9.5.
 
 Two technical notes attach whichever you pick:
 
@@ -1401,3 +1428,243 @@ contradiction in the code waiting on your answer: a normal user is meant to
 raise bills but is not allowed to write to the ledger, which is what raising a
 bill does. Section 3.5 sets it out. It needs a decision before the first bill
 is issued, not after.
+
+---
+
+## 9. A concrete reference: screenshots from another app (2026-10-10)
+
+The owner sent four screenshots of another small-business app, showing the
+exact UX shape they are pointing at for customer billing. **This does not
+decide Fork 1.** Whether sales billing to customers is happening at all is
+still unconfirmed — the owner is waiting on a conversation with their client.
+What follows is a precise record of the reference, so that whenever Fork 1 is
+answered "yes", the rest of this document already knows what the owner liked.
+
+**A note on names in this section.** One screenshot shows a real contact's
+name and phone number. Neither appears anywhere below. Every party name,
+amount-to-name pairing and bill note quoted here either reuses this
+document's existing fictional example ("Sharma Traders") or is clearly marked
+as a paraphrase with invented names. Rupee amounts are taken directly from the
+screenshots — amounts are not identifying.
+
+### 9.1 The four screens, mapped to what exists
+
+Status key, same meaning throughout: **(a)** already fully supported by
+existing data/code, just needs a screen or a label; **(b)** a small,
+clearly-scoped gap — an additive field or a UI-only change; **(c)** requires
+new data model work.
+
+**Screen 1 — party list / receivables dashboard**
+
+| Element shown | Maps to | Status | Note |
+| --- | --- | --- | --- |
+| "Total receivable" card: ₹36,350, "1 party · 1 with dues" | No existing equivalent | **(c)** new work, but cheap | `LedgerAccountsScreen` today has no summary banner — just a Workers/Suppliers segmented control and a plain list (`lib/src/ui/ledger/ledger_accounts_screen.dart`). The rollup is a read-only aggregate over `LedgerParty.balance`, which already exists and is already correctly signed. No new field needed — only a new query/provider and a new widget. |
+| Search "party or phone" | `LedgerParty.name` exists; **no `phone` field** | **(b)** small gap | `lib/src/models/ledger.dart` — `LedgerParty` has `id`, `partyType`, `name`, `balance`, `linkedWorkerId`, `updatedAt`. No phone. Needs one additive field. Filtering itself is a client-side list filter, same shape the list already uses. |
+| Party row: name / phone / amount due | name + balance exist; phone doesn't | **(b)** same gap as above | |
+| Add FAB | Exact existing pattern | **(a)** already built | `LedgerAccountsScreen._addSupplier()` is already a name-entry dialog that creates a party. A customer version is the same dialog, plus the phone field above. |
+
+**Screen 2 — party detail: three tabs and a summary strip**
+
+| Element shown | Maps to | Status | Note |
+| --- | --- | --- | --- |
+| Tabs "Bills (N)" / "Deposits (N)" / "Ledger" | Entries already carry `type`; `LedgerEntryType.forParty` already partitions by type | **(b)** UI gap, not a data gap | Today `LedgerScreen` (`lib/src/ui/ledger/ledger_screen.dart`) is one merged statement list with no tabs. Splitting it into three tabs is a client-side filter of what `watchEntries` / `statementProvider` already return, grouped by `entry.type`. No schema change. |
+| Summary strip "Billed / Received / Due" | **Already computed today, under different words** | **(a)** fully supported, already built | `Statement.totalDebits`, `Statement.totalCredits` and `Statement.closingBalance` (`lib/src/providers/ledger_providers.dart`) are exactly "Billed" / "Received" / "Due" for a customer, and `_BalanceHeader` in `ledger_screen.dart` already renders them today, labelled "Total out" / "Total in" / the balance. This is concrete, not inferred: the statement engine already produces these three numbers. Only the label text changes once a `customer` vocabulary exists — see 9.1's note on `LedgerVocabulary` below. |
+| Share / call / overflow icons | `share_plus` already a dependency | **(a)** / small UI | Share-as-PDF-or-text is already discussed in 2.16. A `tel:` call launch is new but trivial, not a data question. |
+
+**Screen 3 — Deposits tab**
+
+| Element shown | Maps to | Status | Note |
+| --- | --- | --- | --- |
+| Amount, date, mode (UPI / Cash), short note | `LedgerEntry.amount`, `.date`, `.note` exist; **no structured mode field** | **(b)** small, clearly-scoped gap | See 9.2 for the recommendation, not just the observation. |
+| FAB "Add payment" | Exact existing pattern | **(a)** already built | Matches `LedgerScreen`'s existing "Add entry" FAB, gated on `role.canRecordLedgerEntries` today — see 9.5 for how that gate interacts with this reference. |
+
+**Screen 4 — Bills tab**
+
+| Element shown | Maps to | Status | Note |
+| --- | --- | --- | --- |
+| "Bill #337" etc. — a persistent, numbered, tappable identity | No existing equivalent — this is an invoice document, not a ledger note | **(c)** requires new data model work | This is Fork 2 territory exactly. See 9.3. |
+| Date and short reference note under each bill | `LedgerEntry.note` already exists | **(a)**, with one open question | See 9.6 on the "Bn" convention. |
+| FAB "New bill" | `canCreateBills`, reserved and currently `false` for a normal user | gates on Fork 6 | See 9.5. |
+
+**Screen 1 again, as the "Ledger" tab — merged statement**
+
+| Element shown | Maps to | Status | Note |
+| --- | --- | --- | --- |
+| Particulars / Debit / Credit / Balance, bills and payments merged chronologically | Exactly `Statement` / `StatementLine`, already built | **(a)** fully supported by the data model | This is precisely what `LedgerScreen` already renders for workers and suppliers today — a single list, oldest-first internally, newest-first on screen, with a running balance. The column layout is a relabel, not new logic. See 9.4 for the direction/sign question this screen settles. |
+| Share icon appears only on this tab | New UI, not new data | **(a)**/(b) | Cheap: the existing statement already has everything a shareable PDF needs (2.16 already assumed this). |
+
+One implementation detail this reference surfaces that is worth flagging now,
+because it is the same shape of risk as `directionFor` in 3.1: `LedgerVocabulary`
+(`lib/src/providers/ledger_providers.dart`) decides every label — including
+`balanceLabel`, `entriesEmptyMessage`, `debitLabel`/`creditLabel` — off a single
+`bool isWorker`, **not** an exhaustive switch over `LedgerPartyType`. Adding
+`customer` to the enum will **not** fail to compile here, the way `forParty`
+would. It will silently fall through to the `else` branch written for
+suppliers ("You owe this supplier", "Add bill or payment") on every customer
+screen, unless `LedgerVocabulary` is rewritten as an exhaustive switch by hand
+at the same time as `directionFor`. Same caution, different file.
+
+### 9.2 Deposits ≈ `LedgerEntryType.payment` — should mode be a field?
+
+**Recommendation: yes, add a small, additive, nullable `paymentMode` field.**
+Not just an observation — here is the reasoning:
+
+1. **The reference treats mode as a fact, not prose.** "UPI" and "Cash" sit in
+   a fixed, consistently-formatted position on every deposit row, distinct
+   from the free-text note next to it ("anurag 146043", "shop rent"-style
+   references). That is a structured field doing a job a sentence cannot do
+   reliably.
+2. **Section 2.15 of this document already recommended offering Cash / UPI /
+   Bank transfer / Cheque / Card / Other as payment modes**, for the cheque-
+   bounce problem. This reference is direct, concrete confirmation that mode
+   is a real requirement the owner is used to seeing — not a hypothetical we
+   invented. The groundwork is already written; this is the signal to
+   formalise it as a field rather than leave it as a someday.
+3. **Mode and note answer different questions.** Mode answers "how did the
+   money move" (useful for reconciling against a bank statement: "how much
+   did I receive by UPI this month"). Note answers "what was this for, or
+   what is the reference" (a transaction id, a reason). Collapsing both into
+   one free-text `note` field, the way `LedgerEntry` does today, loses the
+   ability to total or filter by mode — which is the single most common
+   reason a shop owner actually looks at payment mode.
+4. **The cost is genuinely small and the risk is near zero.** `LedgerEntry`
+   already takes new nullable fields cheaply — `refType`/`refId` is the
+   existing precedent. A nullable `paymentMode` field, meaningful only for
+   `payment`-type entries and left `null` for advances, fines, deductions and
+   bills, is additive: no migration, nothing breaks for workers or suppliers
+   who never set it.
+
+If the owner would rather keep this simple and type the mode into the note
+("Cash", "UPI" as the first word), that is a legitimate cheaper choice — but
+it gives up the reconciliation report this screen is clearly built around, and
+it is the kind of thing that is annoying to retrofit once hundreds of notes
+exist in free-text form with no fixed vocabulary. Our recommendation stands:
+take the field now, while it costs one line.
+
+### 9.3 Why the Ledger tab is strong evidence for Fork 2 = 2b
+
+A bill in this reference is not a line in a longer list with a note attached —
+it is a named, numbered thing you tap, and land on its own row, in its own
+tab, with its own detail. "Bill #337" is an identity you return to, the same
+way you'd return to a specific WhatsApp message. Fork 2a ("Sharma Traders,
+₹10,620, 7 Oct" with a note, no printable bill, as described in section 1 and
+Fork 2) has nothing to tap into and nothing to number this way — a ledger line
+under 2a is read, not opened.
+
+So this reference is real evidence of a document, not a note. **It is
+evidence of what the owner likes the shape of — it is not, by itself, a
+decision that GST fields, legal numbering (2.2) or draft/issue states (2.1)
+are wanted.** Those are Fork 2b's actual cost, not shown by these four
+screens. The reference tells us the screens the owner wants to feel like;
+Fork 3 (GST position) still has to answer what has to be printed on them. See
+9.4 for what the numbering in this reference specifically does and does not
+settle.
+
+### 9.4 Numbering observed: plain sequential, not GST-formatted — what that does and doesn't tell us
+
+The bill numbers visible — #335, #336, #337, #338, #339 — are plain running
+integers. No prefix, no financial-year marker, no reset. That is real evidence
+for **one half** of Fork 5 (does the reference app's owner's numbering satisfy
+GST Rule 46's "consecutive, unique per financial year" requirement? No — not
+in this form) and **tells us nothing** about this owner's own GST position
+(Fork 3).
+
+To be precise about what it does and doesn't settle:
+
+| It tells us | It does not tell us |
+| --- | --- |
+| Plain sequential numbering, visible and tapped into, is the UX the owner finds natural and likes looking at | Whether this owner is GST-registered (Fork 3) |
+| A bill identity the owner wants to see is a short number, not a long reference code | Whether the other app's business is GST-registered, or handles GST elsewhere, outside these four screens |
+| Numbers in the reference are not strictly chronological within the list (#338 and #339 appear before #336, #335, #337 in the Bills tab order, though several share the same date) | Whether that app's numbers are auto-assigned or hand-typed — worth asking this owner directly, since it changes what "gapless" even means for their own build |
+
+One more observed detail worth a direct question rather than an assumption:
+in the Bills tab, one bill's note field shows the bare digits of its own
+number, with no other text — as if the note defaulted to the number, or the
+user simply retyped it. If the owner wants the same behaviour (a note that
+defaults to something sensible, editable), that is a cheap, worth-naming UI
+default; if it's accidental in the reference, it is worth not copying.
+
+### 9.5 "New bill" and roles — does this change our Fork 6 recommendation?
+
+**It confirms the existing uncertainty. It does not resolve it, and it does
+not change our refusal to pick for the owner.** What it adds is one new,
+genuine data point, already folded into Fork 6's table in section 4: the
+reference shows bill and payment creation as a single tap with no visible
+draft or approval state. Every bill shown is already "finished" — numbered,
+dated, on the list. Nothing in these four screens shows a bill sitting in a
+not-yet-issued state, waiting on someone else.
+
+That is weak evidence, because the reference is a single-user app and says
+nothing about a second role at all. But it is not nothing: if the owner wants
+their staff's screen to feel like this one, a hard **6a** (normal user can
+only draft; only an admin issues) means a normal user's "new bill" would
+visibly not behave like every bill in this reference — it would sit
+unfinished until an admin acts on it. That tilts the field toward **6b** or
+**6c** over **6a**, without settling it, and it does not touch the genuine
+conflict in 3.5: whichever of 6a–6d is chosen, `canCreateBills: true` paired
+with `canRecordLedgerEntries: false` still has to be resolved in code before
+the first bill posts a ledger entry.
+
+### 9.6 "Total receivable" — and the case for a symmetric "Total payable"
+
+The dashboard card is a genuinely new concept. Nothing in the app today rolls
+balances up across parties — `LedgerAccountsScreen` lists parties one by one,
+with no banner above the list (confirmed by reading the file directly: the
+body is a `SegmentedButton` plus a `ListView.builder`, nothing else).
+
+Given the app's own stated principle — one ledger engine, two party types,
+reusing vocabulary and labels rather than building two silos — the natural
+question is whether the owner wants the mirror image for suppliers: a
+**"Total payable"** card ("you owe ₹X across N suppliers") on the supplier
+tab of the same screen. It costs very little extra once the customer version
+exists, because it is the same aggregate query with the sign and the party
+type flipped. Worth asking now rather than building one and being asked for
+the other in a month.
+
+### 9.7 The "Bn" convention — flagged, not assumed
+
+Several bill notes in the reference follow a pattern like "Bn &lt;name&gt; Ji
+&lt;place&gt;" or "Bn &lt;number&gt;(&lt;name&gt; Ji)" — paraphrased here with
+invented names, since the originals include the real contact's name. We do
+not know what "Bn" means. It may be shorthand for a transport or delivery
+reference ("bilty", a common document in goods transport), a running
+reference to a sub-party or broker, or something specific to the owner's
+trade that has no generic equivalent.
+
+We were told, secondhand and not independently verified by us, that app icons
+visible elsewhere on the owner's own phone during this project read "Anurag
+Textile" and "Anurag Wholesale" — which would fit "Bn" as a bilty/transport
+reference, a convention common in textile trading. **This is a guess relayed
+to us, not a confirmed fact.** If "Bn ..." is something the owner writes on
+most bills, it is worth its own short, structured field (a transport/reference
+field, separate from the general note) rather than being buried in free text
+forever. If it is simply shorthand for "bill number" or something ad hoc, it
+needs no field at all. Ask directly — see the questions below.
+
+### Six questions for the owner, ready to ask
+
+1. **Is sales billing to customers actually happening?** We are treating this
+   reference as a UX pointer only, not a yes. Please confirm once your
+   conversation with your client is done, so Fork 1 can be answered and we can
+   start building.
+2. **Is your business GST-registered?** The bill numbers in this reference
+   (#335, #336, #337...) are plain running numbers with no financial-year
+   prefix. If you are GST-registered, that format on its own would not be
+   enough — the law needs a different shape (2.2), and this reference does not
+   show one.
+3. **What does "Bn" mean in your bill notes** (as in "Bn [name] Ji [place]")?
+   Is it a transport or delivery reference (a bilty) from your trade, or
+   something else? If you write it on most bills, we would rather give it its
+   own field than leave it buried in free text.
+4. **Do you want to total or filter your payments by mode later** — for
+   example, "how much did I receive by UPI this month", to check against your
+   bank statement? If yes, we should store Cash/UPI/etc. as its own field, not
+   just type it into the note.
+5. **Do you want a "Total payable" summary for suppliers**, the mirror of the
+   "Total receivable" card shown here? Neither exists in the app today, so it
+   is cheaper to build both together than to add the second one later.
+6. **In the reference app, a bill or payment appears the moment you tap "New
+   bill" or "Add payment" — there is no review or approval step shown.** Do you
+   want your staff's screen to work the same way, or do you want a check step
+   where you look at a bill before it counts? This is Fork 6, and it is the one
+   decision in this document we have deliberately not made for you.
