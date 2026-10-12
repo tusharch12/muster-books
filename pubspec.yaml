@@ -1,5 +1,5 @@
 name: flutter_app
-description: "Attendance, billing and ledger for small businesses."
+description: "Hazri Khata — attendance, billing and the ledger, in one app."
 publish_to: 'none'
 
 version: 1.0.0+1
@@ -37,6 +37,28 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   mocktail: ^1.0.4
+  flutter_launcher_icons: ^0.14.3
+
+# Build-time tool only - generates the real platform icon sets from the
+# Hazri Khata mark (assets/icon/) into android/ios/macos/web. Run with
+# `dart run flutter_launcher_icons` after changing the source images; the
+# generated output is committed like any other platform asset, so this
+# never runs as part of a normal build.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  macos:
+    generate: true
+    image_path: assets/icon/icon.png
+  web:
+    generate: true
+    image_path: assets/icon/icon.png
+    background_color: "#F3F5F1"
+    theme_color: "#1E6B49"
+  image_path: assets/icon/icon.png
+  adaptive_icon_background: "#F3F5F1"
+  adaptive_icon_foreground: assets/icon/icon_foreground.png
+  min_sdk_android: 21
 
 flutter:
   uses-material-design: true

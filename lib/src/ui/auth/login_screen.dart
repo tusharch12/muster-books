@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/auth_exceptions.dart';
 import '../../providers/repository_providers.dart';
+import '../common/brand_mark.dart';
 import '../common/state_views.dart';
 
 /// Which half of the one-screen flow is showing.
@@ -131,14 +132,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.how_to_reg_rounded,
-                      size: 48,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
+                    const Center(child: BrandMark(size: 52)),
                     const SizedBox(height: 12),
                     Text(
-                      'Muster Books',
+                      'Hazri Khata',
                       textAlign: TextAlign.center,
                       style: text.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
                     ),

@@ -1,4 +1,7 @@
-# Muster Books
+# Hazri Khata
+
+*Hazri* (attendance) + *khata* (account book) — the two things this app does, named
+the way an owner would say them, not the way a product team would.
 
 Attendance, billing and supplier ledger for small businesses. Flutter + Firestore,
 offline-first, owner-operated.
