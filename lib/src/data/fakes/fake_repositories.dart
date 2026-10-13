@@ -635,6 +635,18 @@ class FakeBillRepository implements BillRepository {
   @override
   Future<Bill?> getBill(String id) async => _store.bills[id];
 
+  /// See [BillRepository.watchRecentBills]'s doc comment. Unlike
+  /// [_billsFor], not scoped to a single party - sorts the whole store by
+  /// [Bill.billNumber] (one global counter, so this is already newest-first
+  /// across every party) and drops voided bills before applying [limit].
+  @override
+  Stream<List<Bill>> watchRecentBills({int limit = 5}) =>
+      _store.billTick.watch(() {
+        final bills = _store.bills.values.where((b) => !b.isVoided).toList()
+          ..sort((a, b) => b.billNumber.compareTo(a.billNumber));
+        return bills.take(limit).toList(growable: false);
+      });
+
   /// Claims the next number off `FakeStore.billCounter`, creates the [Bill],
   /// and posts its one backing [LedgerEntry] - all synchronously, with no
   /// `await` in between, which is what keeps two "concurrent" calls from
@@ -664,6 +676,7 @@ class FakeBillRepository implements BillRepository {
       discount: bill.discount,
       gstin: bill.gstin,
       gstPercent: bill.gstPercent,
+      externalReference: bill.externalReference,
       note: bill.note,
       createdAt: DateTime.now(),
       createdBy: bill.createdBy,

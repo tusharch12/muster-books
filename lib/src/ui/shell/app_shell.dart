@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/repository_providers.dart';
+import '../home/home_screen.dart';
 import '../ledger/ledger_accounts_screen.dart';
 import '../ledger/quick_bill_screen.dart';
 import '../muster/muster_screen.dart';
 import '../settings/settings_screen.dart';
-import '../today/today_screen.dart';
 import '../workers/workers_screen.dart';
 
 /// Bottom navigation, shaped by what the signed-in role may do.
@@ -62,7 +62,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     final showSettings = role.canManagePayrollPolicy || role.canManageUsers;
 
     final pages = <Widget>[
-      const TodayScreen(),
+      const HomeScreen(),
       if (showWorkers) const WorkersScreen(),
       const MusterScreen(),
       const LedgerAccountsScreen(),
@@ -71,9 +71,9 @@ class _AppShellState extends ConsumerState<AppShell> {
 
     final destinations = <NavigationDestination>[
       const NavigationDestination(
-        icon: Icon(Icons.how_to_reg_outlined),
-        selectedIcon: Icon(Icons.how_to_reg),
-        label: 'Today',
+        icon: Icon(Icons.dashboard_outlined),
+        selectedIcon: Icon(Icons.dashboard),
+        label: 'Home',
       ),
       if (showWorkers)
         const NavigationDestination(

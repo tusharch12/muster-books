@@ -199,7 +199,7 @@ void main() {
       // findsWidgets, not findsOneWidget: several of these screens' own
       // AppBar titles repeat the tab label (e.g. the Workers screen's AppBar
       // also says "Workers"), so more than one match is expected.
-      for (final tab in ['Today', 'Workers', 'Register', 'Ledger', 'Settings']) {
+      for (final tab in ['Home', 'Workers', 'Register', 'Ledger', 'Settings']) {
         expect(find.text(tab), findsWidgets, reason: 'missing $tab tab');
       }
       expect(find.text('Bills'), findsNothing);
@@ -218,7 +218,7 @@ void main() {
       );
       await _settle(tester);
 
-      for (final tab in ['Today', 'Register', 'Ledger', 'Bills']) {
+      for (final tab in ['Home', 'Register', 'Ledger', 'Bills']) {
         expect(find.text(tab), findsWidgets, reason: 'missing $tab tab');
       }
       expect(find.text('Workers'), findsNothing);

@@ -49,8 +49,8 @@ void main() {
     );
     await _settle(tester);
 
-    // Today
-    expect(find.text('Attendance'), findsOneWidget);
+    // Home - the landing tab
+    expect(find.text('Home'), findsWidgets);
     expect(find.textContaining('marked'), findsWidgets);
 
     // Workers
@@ -150,7 +150,7 @@ void main() {
     await _settle(tester);
 
     expect(
-      Theme.of(tester.element(find.text('Attendance'))).brightness,
+      Theme.of(tester.element(find.text("Today's attendance"))).brightness,
       Brightness.dark,
     );
 

@@ -7,6 +7,7 @@ import '../../models/ledger.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [BillRepository] - sales invoices to a customer, purchase bills
 /// recorded from a supplier, one engine either way (see [Bill]'s class doc
@@ -48,7 +49,7 @@ class FirebaseBillRepository implements BillRepository {
 
   @override
   Stream<List<Bill>> watchBills(String partyId) =>
-      _billsQuery(partyId).snapshots().map(_toBills);
+      _billsQuery(partyId).snapshotsResilient().map(_toBills);
 
   @override
   Future<List<Bill>> getBills(String partyId) async =>
@@ -104,6 +105,7 @@ class FirebaseBillRepository implements BillRepository {
         discount: bill.discount,
         gstin: bill.gstin,
         gstPercent: bill.gstPercent,
+        externalReference: bill.externalReference,
         note: bill.note,
         createdBy: bill.createdBy,
       );
@@ -228,4 +230,20 @@ class FirebaseBillRepository implements BillRepository {
       }
     });
   }
+
+  /// See [BillRepository.watchRecentBills]'s doc comment. [Bill.billNumber]
+  /// is one global per-business counter (claimed inside [createBill]'s
+  /// transaction, never per-party), so ordering by it descending is already
+  /// newest-first across every party - no extra `date` index needed just for
+  /// this glance list. Voided bills are filtered client-side after the
+  /// query, the same way [_toBills]'s callers already do, rather than with a
+  /// `voidedAt` field filter - there is no existing index or convention in
+  /// this codebase for querying on that field, and this list is small enough
+  /// that fetching a few extra and dropping voided ones costs nothing.
+  @override
+  Stream<List<Bill>> watchRecentBills({int limit = 5}) => _refs.bills
+      .orderBy('billNumber', descending: true)
+      .limit(limit)
+      .snapshotsResilient()
+      .map((snap) => _toBills(snap).where((b) => !b.isVoided).toList(growable: false));
 }

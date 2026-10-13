@@ -1,5 +1,5 @@
 // Smoke test: the whole app boots against the in-memory fakes, with no
-// Firebase and no network, and lands on the Today screen once signed in.
+// Firebase and no network, and lands on the Home screen once signed in.
 //
 // The root widget is now `AuthGate`, which shows the login screen for a null
 // session - this is why `sessionProvider` is overridden to an already
@@ -22,7 +22,7 @@ const _adminSession = Session(
 );
 
 void main() {
-  testWidgets('App boots to the Today screen with the five tabs',
+  testWidgets('App boots to the Home screen with the five tabs',
       (tester) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -35,8 +35,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 
-    expect(find.text('Attendance'), findsOneWidget);
-    for (final tab in ['Today', 'Workers', 'Register', 'Ledger', 'Settings']) {
+    expect(find.text("Today's attendance"), findsOneWidget);
+    for (final tab in ['Home', 'Workers', 'Register', 'Ledger', 'Settings']) {
       expect(find.text(tab), findsWidgets, reason: 'missing $tab tab');
     }
   });

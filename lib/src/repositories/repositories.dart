@@ -353,6 +353,20 @@ abstract class BillRepository {
   Future<List<Bill>> getBills(String partyId);
   Future<Bill?> getBill(String id);
 
+  /// The business's most recent bills across **every** party, customers and
+  /// suppliers mixed together, newest first - unlike every other method on
+  /// this interface, not scoped to one [Bill.partyId]. Backs the dashboard's
+  /// "recent activity" strip, which deliberately shows both directions in
+  /// one list rather than a purchases-only view - see
+  /// `docs/ledger-ui-improvements.md` for why a combined view was chosen.
+  ///
+  /// Excludes voided bills, the same rule the receivable/payable totals
+  /// already follow - a reversed bill is not "recent activity" a owner
+  /// still needs their eye drawn to. [limit] bounds the read; callers should
+  /// pass the smallest number the UI actually renders rather than paging
+  /// through this - it is a glance list, not the Bills tab.
+  Stream<List<Bill>> watchRecentBills({int limit = 5});
+
   /// Creates [bill] and, in the same atomic unit, posts the [LedgerEntry] it
   /// backs - type `LedgerEntryType.bill`, `refType: 'bill'`,
   /// `refId: bill.id`, `amount: bill.total`, direction resolved by
