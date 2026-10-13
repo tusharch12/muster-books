@@ -107,6 +107,7 @@ class Bill {
     this.discount,
     this.gstin,
     this.gstPercent,
+    this.externalReference,
     this.note,
     this.createdAt,
     this.createdBy,
@@ -139,6 +140,29 @@ class Bill {
   /// invoice, this field and the counter behind it must be revisited first -
   /// do not assume a passing `dart analyze` means this is settled.
   final int billNumber;
+
+  /// The number already printed on someone else's paper - never this app's
+  /// own. [billNumber] above is this app's own identity for the bill;
+  /// this is the opposite kind of number, and the two must never be
+  /// confused for each other.
+  ///
+  /// Meaningful only for a bill against a [LedgerPartyType.supplier]: when
+  /// the business records a purchase bill, the supplier has already put a
+  /// real number on their own invoice, and that is the number needed to
+  /// reconcile against the physical paper later - [billNumber]'s internal
+  /// counter has nothing to do with the supplier's numbering and cannot
+  /// stand in for it. **Not applicable for a bill against a
+  /// [LedgerPartyType.customer]** - a sales bill is issued BY this business,
+  /// so there is no "someone else's number" to record; the UI must never
+  /// show this field for a customer bill.
+  ///
+  /// Free text, optional, unvalidated - the supplier's own numbering scheme
+  /// is theirs to define, not this app's to constrain. Null whenever no
+  /// such number was given (every sales bill, and any purchase bill where
+  /// the owner simply hasn't typed one in); a null value here must never
+  /// block a bill from posting - see the class doc comment's negative-total
+  /// guard for the only thing that does.
+  final String? externalReference;
 
   final DateTime date;
 
@@ -265,6 +289,7 @@ class Bill {
     Discount? discount,
     String? gstin,
     double? gstPercent,
+    String? externalReference,
     String? note,
     DateTime? voidedAt,
     String? voidedBy,
@@ -279,6 +304,7 @@ class Bill {
         discount: discount ?? this.discount,
         gstin: gstin ?? this.gstin,
         gstPercent: gstPercent ?? this.gstPercent,
+        externalReference: externalReference ?? this.externalReference,
         note: note ?? this.note,
         createdAt: createdAt,
         createdBy: createdBy,
@@ -295,6 +321,7 @@ class Bill {
         'discount': discount?.toMap(),
         'gstin': gstin,
         'gstPercent': gstPercent,
+        'externalReference': externalReference,
         'note': note,
         'createdAt': createdAt,
         'createdBy': createdBy,
@@ -316,6 +343,7 @@ class Bill {
         gstin: map['gstin'] as String?,
         gstPercent:
             map['gstPercent'] == null ? null : asDouble(map['gstPercent']),
+        externalReference: map['externalReference'] as String?,
         note: map['note'] as String?,
         createdAt: asDateOrNull(map['createdAt']),
         createdBy: map['createdBy'] as String?,

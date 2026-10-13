@@ -381,4 +381,53 @@ void main() {
       expect(restored.gstPercent, isNull);
     });
   });
+
+  group('Bill.externalReference', () {
+    test('round-trips through toMap/fromMap for a purchase bill', () {
+      final bill = Bill(
+        id: 'b1',
+        partyId: 'supplier-1',
+        billNumber: 42,
+        date: DateTime(2026, 10, 7),
+        lineItems: const [
+          BillLineItem(description: 'Cement', quantity: 20, rate: 450),
+        ],
+        externalReference: 'INV-4521',
+      );
+
+      final restored = Bill.fromMap(bill.id, bill.toMap());
+
+      expect(restored.externalReference, 'INV-4521');
+      expect(restored.billNumber, bill.billNumber,
+          reason: 'externalReference is a sibling of billNumber, not a '
+              'replacement for it');
+    });
+
+    test('is null by default, as for every sales bill', () {
+      final bill = Bill(
+        id: 'b1',
+        partyId: 'customer-1',
+        billNumber: 1,
+        date: DateTime(2026, 10, 7),
+        lineItems: const [],
+      );
+      final restored = Bill.fromMap(bill.id, bill.toMap());
+      expect(restored.externalReference, isNull);
+    });
+
+    test('copyWith sets externalReference without disturbing billNumber',
+        () {
+      final bill = Bill(
+        id: 'b1',
+        partyId: 'supplier-1',
+        billNumber: 42,
+        date: DateTime(2026, 10, 7),
+        lineItems: const [],
+      );
+      final updated = bill.copyWith(externalReference: 'INV-4521');
+
+      expect(updated.externalReference, 'INV-4521');
+      expect(updated.billNumber, 42);
+    });
+  });
 }

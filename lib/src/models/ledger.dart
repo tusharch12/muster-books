@@ -17,6 +17,7 @@ class LedgerParty {
     this.balance = 0,
     this.linkedWorkerId,
     this.phone,
+    this.address,
     this.updatedAt,
   });
 
@@ -54,6 +55,12 @@ class LedgerParty {
   /// Optional, unvalidated at this layer - same house rule as [Worker.phone].
   final String? phone;
 
+  /// Optional, unvalidated at this layer - same house rule as [phone] one
+  /// field above and [Worker.phone]. Free text: this app has no reason to
+  /// parse or format an address, only to store and redisplay whatever the
+  /// owner typed.
+  final String? address;
+
   final DateTime? updatedAt;
 
   LedgerParty copyWith({
@@ -61,6 +68,7 @@ class LedgerParty {
     double? balance,
     String? linkedWorkerId,
     String? phone,
+    String? address,
     DateTime? updatedAt,
   }) =>
       LedgerParty(
@@ -70,6 +78,7 @@ class LedgerParty {
         balance: balance ?? this.balance,
         linkedWorkerId: linkedWorkerId ?? this.linkedWorkerId,
         phone: phone ?? this.phone,
+        address: address ?? this.address,
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
@@ -79,6 +88,7 @@ class LedgerParty {
         'balance': balance,
         'linkedWorkerId': linkedWorkerId,
         'phone': phone,
+        'address': address,
         'updatedAt': updatedAt,
       };
 
@@ -91,6 +101,7 @@ class LedgerParty {
         balance: asDouble(map['balance']),
         linkedWorkerId: map['linkedWorkerId'] as String?,
         phone: map['phone'] as String?,
+        address: map['address'] as String?,
         updatedAt: asDateOrNull(map['updatedAt']),
       );
 }
