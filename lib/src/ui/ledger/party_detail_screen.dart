@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/enums.dart';
+import '../../models/ledger.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
@@ -65,6 +66,7 @@ class _PartyDetailScreenState extends ConsumerState<PartyDetailScreen>
       ),
       body: Column(
         children: [
+          if (party != null) _PartyContactInfo(party: party),
           _BilledReceivedDueStrip(statement: statement, vocab: vocab, symbol: symbol),
           Expanded(
             child: TabBarView(
@@ -146,6 +148,74 @@ class _BilledReceivedDueStrip extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The phone/address collected on the add-party dialog (see
+/// `docs/ledger-ui-improvements.md` #1, acceptance criterion 1: "adding a
+/// supplier with a phone number and an address, then reopening their
+/// account, shows both back"). Renders nothing at all - not even an empty
+/// row - when neither field is set, which is the common case for every
+/// party added before this feature existed.
+class _PartyContactInfo extends StatelessWidget {
+  const _PartyContactInfo({required this.party});
+
+  final LedgerParty party;
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = party.phone;
+    final address = party.address;
+    if ((phone == null || phone.isEmpty) && (address == null || address.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (phone != null && phone.isNotEmpty)
+            _ContactRow(icon: Icons.phone_outlined, text: '+91 $phone'),
+          if (address != null && address.isNotEmpty) ...[
+            if (phone != null && phone.isNotEmpty) const SizedBox(height: 4),
+            _ContactRow(icon: Icons.location_on_outlined, text: address),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ContactRow extends StatelessWidget {
+  const _ContactRow({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ],
     );
   }
 }

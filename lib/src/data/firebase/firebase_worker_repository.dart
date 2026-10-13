@@ -6,6 +6,7 @@ import '../../models/worker.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [WorkerRepository].
 ///
@@ -32,7 +33,7 @@ class FirebaseWorkerRepository implements WorkerRepository {
   @override
   Stream<List<Worker>> watchWorkers({bool includeArchived = false}) =>
       _workerQuery(includeArchived: includeArchived)
-          .snapshots()
+          .snapshotsResilient()
           .map(_toWorkers);
 
   @override
@@ -127,7 +128,7 @@ class FirebaseWorkerRepository implements WorkerRepository {
 
   @override
   Stream<List<Wage>> watchWages(String workerId) =>
-      _wageQuery(workerId).snapshots().map(_toWages);
+      _wageQuery(workerId).snapshotsResilient().map(_toWages);
 
   @override
   Future<List<Wage>> getWages(String workerId) async {

@@ -8,6 +8,7 @@ import '../../models/worker.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [LedgerRepository] - worker advances today, supplier accounts
 /// later, discriminated by [LedgerPartyType].
@@ -39,7 +40,7 @@ class FirebaseLedgerRepository implements LedgerRepository {
   Stream<List<LedgerParty>> watchParties(LedgerPartyType type) => _refs.ledgers
       .where('partyType', isEqualTo: type.code)
       .orderBy('name')
-      .snapshots()
+      .snapshotsResilient()
       .map((snap) => snap.docs
           .map((d) => LedgerParty.fromMap(d.id, d.data()))
           .toList(growable: false));
@@ -130,7 +131,7 @@ class FirebaseLedgerRepository implements LedgerRepository {
     DateTime? to,
   }) =>
       _entryQuery(partyId, from: from, to: to)
-          .snapshots()
+          .snapshotsResilient()
           .map(_toEntries);
 
   @override

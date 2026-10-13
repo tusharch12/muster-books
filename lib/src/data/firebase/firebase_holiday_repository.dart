@@ -5,6 +5,7 @@ import '../../models/attendance_entry.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [HolidayRepository].
 ///
@@ -27,7 +28,7 @@ class FirebaseHolidayRepository implements HolidayRepository {
     required DateTime from,
     required DateTime to,
   }) =>
-      _rangeQuery(from, to).snapshots().map(_toHolidays);
+      _rangeQuery(from, to).snapshotsResilient().map(_toHolidays);
 
   @override
   Future<List<Holiday>> getHolidays({

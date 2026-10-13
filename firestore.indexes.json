@@ -75,6 +75,14 @@
       ]
     },
     {
+      "collectionGroup": "bills",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "partyId", "order": "ASCENDING" },
+        { "fieldPath": "billNumber", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "payrolls",
       "queryScope": "COLLECTION",
       "fields": [

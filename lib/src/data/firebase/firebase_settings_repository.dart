@@ -2,6 +2,7 @@ import '../../models/business_settings.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [SettingsRepository] over the single `settings/config` document.
 ///
@@ -15,7 +16,7 @@ class FirebaseSettingsRepository implements SettingsRepository {
   final FirestoreRefs _refs;
 
   @override
-  Stream<BusinessSettings> watchSettings() => _refs.settings.snapshots().map(
+  Stream<BusinessSettings> watchSettings() => _refs.settings.snapshotsResilient().map(
         (snap) => snap.exists
             ? BusinessSettings.fromMap(dataOf(snap))
             : const BusinessSettings(),

@@ -53,6 +53,7 @@ class BillController {
     Discount? discount,
     String? gstin,
     double? gstPercent,
+    String? externalReference,
     String? note,
     required String createdBy,
   }) =>
@@ -66,6 +67,9 @@ class BillController {
               discount: discount,
               gstin: gstin,
               gstPercent: gstPercent,
+              externalReference: externalReference?.trim().isEmpty == true
+                  ? null
+                  : externalReference?.trim(),
               note: note?.trim().isEmpty == true ? null : note?.trim(),
               createdBy: createdBy,
             ),

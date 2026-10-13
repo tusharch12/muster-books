@@ -9,6 +9,7 @@ import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
+import 'bill_detail_screen.dart';
 import 'ledger_entry_sheet.dart';
 import 'void_dialog.dart';
 
@@ -303,6 +304,10 @@ class _NetPayoutStrip extends ConsumerWidget {
 
 /// One row of the statement.
 ///
+/// Tapping a bill-type row reopens that [Bill]'s full detail screen - see
+/// the `opensBill` check in [build]; a payment or credit row has nothing
+/// richer behind it, so only a bill row responds to a tap.
+///
 /// The long-press action is **not the same action for every party type**,
 /// deliberately: a worker's advance/fine/deduction is still corrected by
 /// outright deletion (`Role.canRecordLedgerEntries`, unchanged), while a
@@ -337,11 +342,25 @@ class _StatementTile extends ConsumerWidget {
     final canDelete = isWorker && role.canRecordLedgerEntries;
     final canVoid = !isWorker && role.canVoidLedgerEntries && !entry.isVoided;
 
+    // A bill entry's `refId` is the [Bill] it posted (see [LedgerEntry.refType]'s
+    // doc comment) - tapping reopens that bill's full detail (line items, GST
+    // breakdown) rather than just this one summary row. A payment or credit
+    // entry has no richer screen behind it - this row already shows
+    // everything there is - so only a bill entry is tappable.
+    final opensBill = entry.type == LedgerEntryType.bill && entry.refId != null;
+
     return Container(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
       ),
       child: ListTile(
+        onTap: opensBill
+            ? () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BillDetailScreen(billId: entry.refId!),
+                  ),
+                )
+            : null,
         onLongPress: canDelete
             ? () => _confirmDelete(context, ref)
             : canVoid

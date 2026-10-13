@@ -140,25 +140,36 @@ class LedgerController {
           .read(ledgerRepositoryProvider)
           .voidEntry(partyId, entryId, by: by, reason: reason);
 
-  Future<String> addSupplier(String name) => addParty(
+  Future<String> addSupplier(String name, {String? phone, String? address}) =>
+      addParty(
         type: LedgerPartyType.supplier,
         name: name,
+        phone: phone,
+        address: address,
       );
 
-  Future<String> addCustomer(String name) => addParty(
+  Future<String> addCustomer(String name, {String? phone, String? address}) =>
+      addParty(
         type: LedgerPartyType.customer,
         name: name,
+        phone: phone,
+        address: address,
       );
 
   Future<String> addParty({
     required LedgerPartyType type,
     required String name,
+    String? phone,
+    String? address,
   }) =>
       _ref.read(ledgerRepositoryProvider).addParty(
             LedgerParty(
               id: '',
               partyType: type,
               name: name.trim(),
+              phone: (phone ?? '').trim().isEmpty ? null : phone!.trim(),
+              address:
+                  (address ?? '').trim().isEmpty ? null : address!.trim(),
               updatedAt: DateTime.now(),
             ),
           );

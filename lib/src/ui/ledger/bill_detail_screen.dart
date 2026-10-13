@@ -213,6 +213,17 @@ class _BillBody extends ConsumerWidget {
             ],
           ),
         ),
+        if (bill.externalReference != null && bill.externalReference!.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          SectionCard(
+            title: "Supplier's bill number",
+            subtitle: 'The number already printed on their invoice',
+            child: SummaryRow(
+              label: 'Reference',
+              value: bill.externalReference!,
+            ),
+          ),
+        ],
         if (bill.gstin != null) ...[
           const SizedBox(height: 14),
           SectionCard(

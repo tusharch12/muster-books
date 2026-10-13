@@ -19,58 +19,98 @@ Future<String?> promptVoidReason(
   required String title,
   required String body,
   String confirmLabel = 'Void',
-}) async {
-  final controller = TextEditingController();
-  try {
-    return await showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setState) {
-          final reason = controller.text.trim();
-          return AlertDialog(
-            title: Text(title),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(body),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  textCapitalization: TextCapitalization.sentences,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: const InputDecoration(
-                    labelText: 'Reason (required)',
-                    hintText: 'Why is this being voided?',
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ],
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (context) => _VoidReasonDialog(
+      title: title,
+      body: body,
+      confirmLabel: confirmLabel,
+    ),
+  );
+}
+
+/// The void-reason dialog's content, as its own [StatefulWidget] so its
+/// [TextEditingController] is disposed by the framework itself - only once
+/// this subtree is actually removed from the tree, which is after the
+/// dialog's exit transition finishes.
+///
+/// Disposing the controller manually right after `showDialog` resolves - the
+/// shape this dialog used before - races that same transition: `showDialog`'s
+/// future completes as soon as the route is popped, not once its
+/// still-playing exit animation finishes, so a still-visible
+/// `AnimatedBuilder` frame could rebuild this dialog's `TextField` against a
+/// controller that was just disposed out from under it - a
+/// "TextEditingController was used after being disposed" assertion severe
+/// enough to crash the whole app, not just this dialog. See the identical
+/// fix (and fuller explanation) on `_AddPartyDialog` in
+/// `ledger_accounts_screen.dart`.
+class _VoidReasonDialog extends StatefulWidget {
+  const _VoidReasonDialog({
+    required this.title,
+    required this.body,
+    required this.confirmLabel,
+  });
+
+  final String title;
+  final String body;
+  final String confirmLabel;
+
+  @override
+  State<_VoidReasonDialog> createState() => _VoidReasonDialogState();
+}
+
+class _VoidReasonDialogState extends State<_VoidReasonDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reason = _controller.text.trim();
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.body),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Reason (required)',
+              hintText: 'Why is this being voided?',
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: reason.isEmpty
-                    ? null
-                    : () => Navigator.of(context).pop(reason),
-                style: FilledButton.styleFrom(
-                  backgroundColor: Theme.of(context).colorScheme.error,
-                  foregroundColor: Theme.of(context).colorScheme.onError,
-                ),
-                child: Text(confirmLabel),
-              ),
-            ],
-          );
-        },
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: reason.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(reason),
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
-  } finally {
-    controller.dispose();
   }
 }
 

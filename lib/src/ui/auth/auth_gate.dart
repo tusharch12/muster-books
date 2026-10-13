@@ -14,6 +14,12 @@ import 'login_screen.dart';
 /// "am I signed in" - only "what may I do", via `roleProvider` - because a
 /// null session never reaches a gated screen in the first place. See the
 /// comment on `roleProvider`'s fallback for why that distinction matters.
+///
+/// [sessionProvider]'s underlying stream already retries a cold-start
+/// auth-token race on its own (`FirestoreRefs.users(...).snapshotsResilient()`
+/// - see `resilient_snapshots.dart`), the same way every other live Firestore
+/// listener in the app does. This gate only has to handle whatever is left
+/// after that: a null session, or an error that didn't resolve itself.
 class AuthGate extends ConsumerWidget {
   const AuthGate({super.key});
 

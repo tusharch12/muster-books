@@ -9,6 +9,7 @@ import '../../repositories/repositories.dart';
 import '../auth_exceptions.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore+Auth [UserRepository] for one business.
 ///
@@ -65,7 +66,7 @@ class FirebaseUserRepository implements UserRepository {
       snap.docs.map((d) => AppUser.fromMap(d.id, d.data())).toList(growable: false);
 
   @override
-  Stream<List<AppUser>> watchUsers() => _query.snapshots().map(_toUsers);
+  Stream<List<AppUser>> watchUsers() => _query.snapshotsResilient().map(_toUsers);
 
   @override
   Future<List<AppUser>> getUsers() async {

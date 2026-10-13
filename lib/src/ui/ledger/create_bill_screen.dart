@@ -103,6 +103,7 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
   final _formKey = GlobalKey<FormState>();
   final _gstin = TextEditingController();
   final _gstPercent = TextEditingController();
+  final _externalReference = TextEditingController();
   final _note = TextEditingController();
   final _lines = <_LineItemRow>[_LineItemRow()];
 
@@ -126,6 +127,7 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
   void dispose() {
     _gstin.dispose();
     _gstPercent.dispose();
+    _externalReference.dispose();
     _note.dispose();
     _billDiscountValue.dispose();
     for (final line in _lines) {
@@ -199,6 +201,21 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
                 if (picked != null) setState(() => _date = dateOnly(picked));
               },
             ),
+            // Only a purchase bill (recorded FROM a supplier) ever has
+            // "someone else's number" to carry - a sales bill is issued BY
+            // this business, so there is no such number to record. See
+            // docs/ledger-ui-improvements.md #2 and `Bill.externalReference`'s
+            // doc comment.
+            if (widget.partyType == LedgerPartyType.supplier) ...[
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _externalReference,
+                decoration: const InputDecoration(
+                  labelText: "Supplier's bill number (optional)",
+                  hintText: 'The number already printed on their invoice',
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Text('Line items', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
@@ -436,6 +453,9 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
             discount: _billDiscount,
             gstin: _gstin.text.trim().isEmpty ? null : _gstin.text.trim(),
             gstPercent: _gstPercentValue,
+            externalReference: widget.partyType == LedgerPartyType.supplier
+                ? _externalReference.text
+                : null,
             note: _note.text,
             createdBy: by,
           );
@@ -444,6 +464,12 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not post this bill. $e')),
         );
       }
     } finally {

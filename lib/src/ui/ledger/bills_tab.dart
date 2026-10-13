@@ -7,6 +7,7 @@ import '../../providers/bill_providers.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
+import '../common/date_grouping.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
 import 'bill_detail_screen.dart';
@@ -66,17 +67,52 @@ class BillsTab extends ConsumerWidget {
                     'button below.'
                 : 'Bills raised on this account will show up here.',
           ),
-        AsyncValue(:final value) => ListView.builder(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 96),
-            itemCount: value!.length,
-            itemBuilder: (context, i) => _BillTile(
-              key: ValueKey(value[i].id),
-              bill: value[i],
+        AsyncValue(:final value) => _GroupedBillsList(
+            bills: value!,
+            vocab: vocab,
+            symbol: symbol,
+          ),
+      },
+    );
+  }
+}
+
+/// Bills grouped into Today/Yesterday/This week/etc. sections - see
+/// `groupByDate`'s doc comment and `docs/ledger-ui-improvements.md` #3.
+/// Re-sorts by [Bill.date] first: [billsProvider] orders by `billNumber`
+/// descending, which agrees with date for almost every bill, but a
+/// backdated bill (the date picker allows up to 3 years back) can have a
+/// later `billNumber` than an earlier `date`, and grouping is a date
+/// concept, not a numbering one.
+class _GroupedBillsList extends StatelessWidget {
+  const _GroupedBillsList({
+    required this.bills,
+    required this.vocab,
+    required this.symbol,
+  });
+
+  final List<Bill> bills;
+  final LedgerVocabulary vocab;
+  final String symbol;
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...bills]..sort((a, b) => b.date.compareTo(a.date));
+    final groups = groupByDate(sorted, (b) => b.date);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 96),
+      children: [
+        for (final group in groups) ...[
+          DateGroupHeader(label: group.label),
+          for (final bill in group.items)
+            _BillTile(
+              key: ValueKey(bill.id),
+              bill: bill,
               vocab: vocab,
               symbol: symbol,
             ),
-          ),
-      },
+        ],
+      ],
     );
   }
 }
@@ -127,7 +163,11 @@ class _BillTile extends ConsumerWidget {
           ],
         ),
         subtitle: Text(
-          bill.note ?? Fmt.dayMedium.format(bill.date),
+          [
+            if (bill.externalReference case final ref? when ref.isNotEmpty)
+              'Ref: $ref',
+            bill.note ?? Fmt.dayMedium.format(bill.date),
+          ].join(' · '),
         ),
         trailing: Text(
           Fmt.money(bill.total, symbol),

@@ -365,6 +365,33 @@ service cloud.firestore {
         }
       }
 
+      // ---- bills and the bill-number counter --------------------------------
+      //
+      // canCreateBills is true for BOTH roles (Role's doc comment: a normal
+      // user posts bills and payments on a customer/supplier account with no
+      // review step), so create is isMember, not isAdmin - unlike every other
+      // "write" collection above. Voiding is the one bill write gated to
+      // admin (canVoidLedgerEntries), which is also the only path that ever
+      // updates a bill after creation - see FirebaseBillRepository.voidBill;
+      // there is no other update shape, so a blanket isAdmin update rule is
+      // exactly right, not merely sufficient.
+
+      match /bills/{billId} {
+        allow read: if isMember(bizId);
+        allow create: if isMember(bizId);
+        allow update: if isAdmin(bizId);
+        allow delete: if false;
+      }
+
+      // The createBill transaction reads-then-increments this doc in the
+      // same unit as the bill and its ledger entry (see FirestoreRefs'
+      // comment on billNumberCounter for why that needs a transaction, not a
+      // batch), so it needs the same access as creating a bill itself -
+      // isMember, matching canCreateBills exactly.
+      match /counters/{counterId} {
+        allow read, write: if isMember(bizId);
+      }
+
       // ---- payroll: the lock -----------------------------------------------
       //
       // canViewPayroll is admin-only: a normal user must never see payout

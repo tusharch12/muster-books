@@ -6,6 +6,7 @@ import '../../models/attendance_entry.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [AttendanceRepository].
 ///
@@ -45,7 +46,7 @@ class FirebaseAttendanceRepository implements AttendanceRepository {
 
   @override
   Stream<List<AttendanceEntry>> watchDay(DateTime date) =>
-      _dayQuery(date).snapshots().map(_toEntries);
+      _dayQuery(date).snapshotsResilient().map(_toEntries);
 
   @override
   Future<List<AttendanceEntry>> getDay(DateTime date) async =>
@@ -254,7 +255,7 @@ class FirebaseAttendanceRepository implements AttendanceRepository {
     return query
         .orderBy('changedAt', descending: true)
         .limit(500)
-        .snapshots()
+        .snapshotsResilient()
         .map((snap) => snap.docs
             .map((d) => AttendanceLog.fromMap(d.id, d.data()))
             .toList(growable: false));

@@ -9,6 +9,7 @@ import '../auth_exceptions.dart';
 import 'environment.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firebase Auth + Firestore backed [SessionRepository].
 ///
@@ -50,7 +51,7 @@ class FirebaseSessionRepository implements SessionRepository {
   @override
   Stream<Session?> watchSession() => _auth.authStateChanges().asyncExpand((user) {
         if (user == null) return Stream.value(null);
-        return FirestoreRefs.users(_db, envId: envId).doc(user.uid).snapshots().map((snap) {
+        return FirestoreRefs.users(_db, envId: envId).doc(user.uid).snapshotsResilient().map((snap) {
           if (!snap.exists) return null;
           final appUser = AppUser.fromMap(snap.id, dataOf(snap));
           return Session(
@@ -105,23 +106,44 @@ class FirebaseSessionRepository implements SessionRepository {
     // failed to write is an account that can sign in and see nothing, and a
     // business with no admin document is already the state
     // `checkKeepsAnAdmin` exists to prevent.
-    final batch = _db.batch();
-    batch.set(
-      FirestoreRefs.users(_db, envId: envId).doc(user.uid),
-      toFirestore({...appUser.toMap(), 'createdAt': serverNow(), 'updatedAt': serverNow()}),
-    );
-    batch.set(
-      refs.business,
-      toFirestore({
-        'name': businessName?.trim().isNotEmpty == true
-            ? businessName!.trim()
-            : '$displayName\'s business',
-        'ownerUid': user.uid,
-        'createdAt': serverNow(),
-      }),
-    );
-    batch.set(refs.settings, toFirestore(const BusinessSettings().toMap()));
-    await batch.commit();
+    WriteBatch bootstrapBatch() {
+      final batch = _db.batch();
+      batch.set(
+        FirestoreRefs.users(_db, envId: envId).doc(user.uid),
+        toFirestore({...appUser.toMap(), 'createdAt': serverNow(), 'updatedAt': serverNow()}),
+      );
+      batch.set(
+        refs.business,
+        toFirestore({
+          'name': businessName?.trim().isNotEmpty == true
+              ? businessName!.trim()
+              : '$displayName\'s business',
+          'ownerUid': user.uid,
+          'createdAt': serverNow(),
+        }),
+      );
+      batch.set(refs.settings, toFirestore(const BusinessSettings().toMap()));
+      return batch;
+    }
+
+    // Right after `createUserWithEmailAndPassword` resolves, this first
+    // write can race the auth token's propagation to the Firestore client
+    // and fail with `permission-denied` even though the account is fine -
+    // see `retryOnPermissionDenied`'s comment for the same race on a read.
+    // Retrying (a *fresh* batch each time - a `WriteBatch` cannot be
+    // recommitted after a failed attempt) covers the transient case. If
+    // every retry still fails, delete the just-created Auth account instead
+    // of leaving it behind: an account that exists in Auth but has no
+    // business or membership document can never sign up again (the email is
+    // taken) and can never sign in either (`signIn` throws
+    // `NoMembershipException`) - stuck with no recovery path from inside the
+    // app.
+    try {
+      await retryOnPermissionDenied(() => bootstrapBatch().commit());
+    } on FirebaseException {
+      await user.delete();
+      rethrow;
+    }
 
     return Session(
       uid: user.uid,
@@ -149,7 +171,9 @@ class FirebaseSessionRepository implements SessionRepository {
       throw const InvalidCredentialsException();
     }
 
-    final doc = await getTolerant(FirestoreRefs.users(_db, envId: envId).doc(user.uid));
+    final doc = await retryOnPermissionDenied(
+      () => FirestoreRefs.users(_db, envId: envId).doc(user.uid).get(),
+    );
     if (!doc.exists) {
       // See the class comment on `UserRepository.removeUser`: a credential
       // that outlives its membership must resolve to signed out, not to a

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/enums.dart';
@@ -121,32 +122,137 @@ class _LedgerAccountsScreenState extends ConsumerState<LedgerAccountsScreen> {
 
   Future<void> _addParty() async {
     final vocab = ref.read(ledgerVocabularyProvider(_type));
-    final controller = TextEditingController();
-    final name = await showDialog<String>(
+    final result = await showDialog<_NewPartyDetails>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Add ${vocab.partyNoun}'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          textCapitalization: TextCapitalization.words,
-          decoration: InputDecoration(labelText: '${vocab.partyNounCapital} name'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-            child: const Text('Add'),
-          ),
-        ],
-      ),
+      builder: (context) => _AddPartyDialog(vocab: vocab),
     );
-    controller.dispose();
-    if (name == null || name.isEmpty) return;
-    await ref.read(ledgerControllerProvider).addParty(type: _type, name: name);
+    if (result == null) return;
+    await ref.read(ledgerControllerProvider).addParty(
+          type: _type,
+          name: result.name,
+          phone: result.phone,
+          address: result.address,
+        );
+  }
+}
+
+/// What [_AddPartyDialog] hands back - a name plus the two optional contact
+/// fields from `docs/ledger-ui-improvements.md` #1. Applies to both
+/// suppliers and customers (the doc's recommendation: building this once for
+/// both costs nothing extra over restricting it to suppliers only, since
+/// it's the same dialog and the same `LedgerParty` fields either way).
+typedef _NewPartyDetails = ({String name, String? phone, String? address});
+
+/// The add-party dialog's content (name, phone, address), as its own
+/// [StatefulWidget] so its [TextEditingController]s are disposed by the
+/// framework itself - only once this subtree is actually removed from the
+/// tree, which is after the dialog's exit transition finishes.
+///
+/// Disposing the controller manually in the calling function, right after
+/// `showDialog` resolves, used to race that same transition: `showDialog`'s
+/// future completes as soon as the route is popped, not once its
+/// still-playing exit animation finishes, so a still-visible
+/// `AnimatedBuilder` frame could rebuild this dialog's `TextField` against a
+/// controller that was just disposed out from under it - a
+/// "TextEditingController was used after being disposed" assertion severe
+/// enough to crash the whole app, not just this dialog.
+class _AddPartyDialog extends StatefulWidget {
+  const _AddPartyDialog({required this.vocab});
+
+  final LedgerVocabulary vocab;
+
+  @override
+  State<_AddPartyDialog> createState() => _AddPartyDialogState();
+}
+
+class _AddPartyDialogState extends State<_AddPartyDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
+  final _address = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    _address.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    Navigator.of(context).pop((
+      name: _name.text.trim(),
+      phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+      address: _address.text.trim().isEmpty ? null : _address.text.trim(),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Add ${widget.vocab.partyNoun}'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: _name,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                decoration: InputDecoration(
+                  labelText: '${widget.vocab.partyNounCapital} name',
+                ),
+                validator: (v) =>
+                    (v ?? '').trim().isEmpty ? 'Enter a name' : null,
+              ),
+              const SizedBox(height: 12),
+              // Same field style as `Worker.phone` on `worker_form_screen.dart`
+              // - optional, Indian-mobile-shaped when something is typed, but
+              // never required - see docs/ledger-ui-improvements.md #1.
+              TextFormField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Phone (optional)',
+                  prefixText: '+91 ',
+                ),
+                validator: (v) {
+                  final digits = (v ?? '').replaceAll(RegExp(r'\D'), '');
+                  if (digits.isEmpty) return null;
+                  if (digits.length != 10) {
+                    return 'An Indian mobile number has 10 digits';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _address,
+                textCapitalization: TextCapitalization.sentences,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(labelText: 'Address (optional)'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Add')),
+      ],
+    );
   }
 }
 

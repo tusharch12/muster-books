@@ -6,6 +6,7 @@ import '../../models/ledger.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
+import '../common/date_grouping.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
 import 'ledger_entry_sheet.dart';
@@ -100,15 +101,23 @@ class _PaymentsList extends StatelessWidget {
             '${vocab.paymentsSectionLabel} you record will show here.',
       );
     }
-    return ListView.builder(
+    // See `docs/ledger-ui-improvements.md` #3 and `groupByDate`'s doc
+    // comment - [entries] is already sorted newest-first by the caller.
+    final groups = groupByDate(entries, (e) => e.date);
+    return ListView(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 96),
-      itemCount: entries.length,
-      itemBuilder: (context, i) => _PaymentTile(
-        key: ValueKey(entries[i].id),
-        entry: entries[i],
-        partyType: partyType,
-        symbol: symbol,
-      ),
+      children: [
+        for (final group in groups) ...[
+          DateGroupHeader(label: group.label),
+          for (final entry in group.items)
+            _PaymentTile(
+              key: ValueKey(entry.id),
+              entry: entry,
+              partyType: partyType,
+              symbol: symbol,
+            ),
+        ],
+      ],
     );
   }
 }

@@ -2,6 +2,7 @@ import '../../models/payroll_result.dart';
 import '../../repositories/repositories.dart';
 import 'firestore_codec.dart';
 import 'firestore_refs.dart';
+import 'resilient_snapshots.dart';
 
 /// Firestore [PayrollRepository].
 ///
@@ -37,7 +38,7 @@ class FirebasePayrollRepository implements PayrollRepository {
   Stream<List<PayrollResult>> watchCycle(String cycleKey) => _refs.payrolls
       .where('cycleKey', isEqualTo: cycleKey)
       .orderBy('workerId')
-      .snapshots()
+      .snapshotsResilient()
       .map((snap) => snap.docs
           .map((d) => PayrollResult.fromMap(d.data()))
           .toList(growable: false));

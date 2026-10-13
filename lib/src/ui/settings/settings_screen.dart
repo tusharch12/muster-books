@@ -373,34 +373,10 @@ class _HolidaySection extends ConsumerWidget {
       );
       if (picked == null || !context.mounted) return;
 
-      final nameController = TextEditingController();
       final name = await showDialog<String>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Text('Holiday on ${Fmt.dayMedium.format(picked)}'),
-          content: TextField(
-            controller: nameController,
-            autofocus: true,
-            textCapitalization: TextCapitalization.words,
-            decoration: const InputDecoration(
-              labelText: 'What is it called?',
-              hintText: 'Diwali',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () =>
-                  Navigator.of(context).pop(nameController.text.trim()),
-              child: const Text('Add holiday'),
-            ),
-          ],
-        ),
+        builder: (context) => _AddHolidayDialog(date: picked),
       );
-      nameController.dispose();
       if (name == null) return;
       await controller.addHoliday(
         picked,
@@ -446,6 +422,65 @@ class _HolidaySection extends ConsumerWidget {
                   ),
               ],
             ),
+    );
+  }
+}
+
+/// The add-holiday dialog's content, as its own [StatefulWidget] so its
+/// [TextEditingController] is disposed by the framework itself - only once
+/// this subtree is actually removed from the tree, which is after the
+/// dialog's exit transition finishes.
+///
+/// Disposing the controller manually right after `showDialog` resolves - the
+/// shape this dialog used before - races that same transition: `showDialog`'s
+/// future completes as soon as the route is popped, not once its
+/// still-playing exit animation finishes, so a still-visible
+/// `AnimatedBuilder` frame could rebuild this dialog's `TextField` against a
+/// controller that was just disposed out from under it - a
+/// "TextEditingController was used after being disposed" assertion severe
+/// enough to crash the whole app, not just this dialog. See the identical fix
+/// (and fuller explanation) on `_AddPartyDialog` in `ledger_accounts_screen.dart`.
+class _AddHolidayDialog extends StatefulWidget {
+  const _AddHolidayDialog({required this.date});
+
+  final DateTime date;
+
+  @override
+  State<_AddHolidayDialog> createState() => _AddHolidayDialogState();
+}
+
+class _AddHolidayDialogState extends State<_AddHolidayDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Holiday on ${Fmt.dayMedium.format(widget.date)}'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        textCapitalization: TextCapitalization.words,
+        decoration: const InputDecoration(
+          labelText: 'What is it called?',
+          hintText: 'Diwali',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Add holiday'),
+        ),
+      ],
     );
   }
 }
