@@ -59,19 +59,20 @@ class HomeScreen extends ConsumerWidget {
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+          // Extra bottom room (vs. the 24 every other edge gets) so the
+          // stacked FAB never sits on top of the last recent-activity row.
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 100),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _AttendanceCard(date: today),
               const _LedgerSummarySection(),
               const _RecentActivitySection(),
-              const SizedBox(height: 8),
-              const _QuickActionsRow(),
             ],
           ),
         ),
       ),
+      floatingActionButton: const _HomeFab(),
     );
   }
 }
@@ -552,50 +553,55 @@ class _RecentBillRow extends ConsumerWidget {
 }
 
 /// The two quick actions every owner wants repeatable from the landing
-/// screen - straight into [CreateBillScreen] with no intermediate party-list
-/// screen, one button per direction so there is no hidden "which way does
-/// this button bill" question the way the old single "New bill" button had.
+/// screen, as a FAB stack rather than the inline button row this replaced -
+/// straight into [CreateBillScreen] with no intermediate party-list screen.
 /// `partyId` left null on both: that is exactly the "pick or add a party on
 /// the next screen" path, same as `QuickBillScreen` itself used.
+///
+/// Purchase bills get the priority slot: the bigger, labelled, bottom-most
+/// `FloatingActionButton.extended` - the one a thumb lands on first and the
+/// one that reads by default, since recording what a supplier billed *you*
+/// had no quick path anywhere in the app before this. "Create bill" (the
+/// sales direction) sits above it as a small satellite FAB - still one tap
+/// away, just not the default one.
 ///
 /// Hidden entirely rather than merely disabled when the role cannot create
 /// bills - the old button had no gate at all, which let a role without
 /// [Role.canCreateBills] open the create form only to find it could not be
 /// submitted. Matching the gate every other create entry point in the app
 /// already has (see `BillsTab`'s FAB) closes that gap.
-class _QuickActionsRow extends ConsumerWidget {
-  const _QuickActionsRow();
+class _HomeFab extends ConsumerWidget {
+  const _HomeFab();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!ref.watch(roleProvider).canCreateBills) return const SizedBox.shrink();
 
-    return Row(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Expanded(
-          child: FilledButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) =>
-                    const CreateBillScreen(partyType: LedgerPartyType.customer),
-              ),
+        FloatingActionButton.small(
+          heroTag: 'fab-create-bill',
+          tooltip: 'Create bill',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  const CreateBillScreen(partyType: LedgerPartyType.customer),
             ),
-            icon: const Icon(Icons.post_add_outlined),
-            label: const Text('Create bill'),
           ),
+          child: const Icon(Icons.post_add_outlined),
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) =>
-                    const CreateBillScreen(partyType: LedgerPartyType.supplier),
-              ),
+        const SizedBox(height: 12),
+        FloatingActionButton.extended(
+          heroTag: 'fab-purchase-bill',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  const CreateBillScreen(partyType: LedgerPartyType.supplier),
             ),
-            icon: const Icon(Icons.receipt_long_outlined),
-            label: const Text('Add purchase bill'),
           ),
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: const Text('Add purchase bill'),
         ),
       ],
     );
