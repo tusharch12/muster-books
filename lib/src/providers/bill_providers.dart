@@ -56,8 +56,16 @@ class BillController {
   /// those already-item-discounted lines (see `Bill`'s class doc comment for
   /// the exact order). [gstPercent] replaces the old reference-only tax
   /// figure: it is the one real rate input GST is now computed from.
+  ///
+  /// Exactly one of [partyId] or [customerName] must be given: a real
+  /// ledger party, or a walk-in sale with no account behind it (see
+  /// `Bill.isWalkIn`). The caller - `CreateBillScreen` - enforces this before
+  /// calling; nothing here re-checks it, the same way it does not re-check
+  /// any other UI-level validation (an empty line list, say).
   Future<String> createBill({
-    required String partyId,
+    String? partyId,
+    String? customerName,
+    String? customerPhone,
     required DateTime date,
     required List<BillLineItem> lineItems,
     Discount? discount,
@@ -80,6 +88,12 @@ class BillController {
               externalReference: externalReference?.trim().isEmpty == true
                   ? null
                   : externalReference?.trim(),
+              customerName: customerName?.trim().isEmpty == true
+                  ? null
+                  : customerName?.trim(),
+              customerPhone: customerPhone?.trim().isEmpty == true
+                  ? null
+                  : customerPhone?.trim(),
               note: note?.trim().isEmpty == true ? null : note?.trim(),
               createdBy: createdBy,
             ),

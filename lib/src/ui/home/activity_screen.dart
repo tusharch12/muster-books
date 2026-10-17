@@ -93,16 +93,17 @@ class _ActivityTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final party = ref.watch(ledgerPartyProvider(bill.partyId));
-    // Same guard as `_RecentBillRow`: a bill cannot exist without a party,
-    // but if the parties stream has not loaded yet (or the party was
-    // somehow removed), skip the row rather than guess a direction and
-    // colour that could be wrong.
-    if (party == null) return const SizedBox.shrink();
+    // Same guard as `_RecentBillRow`, including the walk-in exception - see
+    // its doc comment: a walk-in bill ([Bill.isWalkIn]) has no party by
+    // design, and is displayed from [Bill.customerName] instead.
+    final party =
+        bill.partyId == null ? null : ref.watch(ledgerPartyProvider(bill.partyId!));
+    if (!bill.isWalkIn && party == null) return const SizedBox.shrink();
 
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
-    final isCustomer = party.partyType == LedgerPartyType.customer;
+    final isCustomer = bill.isWalkIn || party!.partyType == LedgerPartyType.customer;
+    final name = bill.isWalkIn ? (bill.customerName ?? 'Walk-in') : party!.name;
     final tagColor = isCustomer ? scheme.primary : scheme.tertiary;
     final tag = isCustomer ? 'Billed' : 'Purchased';
 
@@ -120,7 +121,7 @@ class _ActivityTile extends ConsumerWidget {
           child: Text('#${bill.billNumber}', style: const TextStyle(fontSize: 11)),
         ),
         title: Text(
-          party.name,
+          name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w600),

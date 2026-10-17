@@ -648,15 +648,18 @@ class FakeBillRepository implements BillRepository {
       });
 
   /// Claims the next number off `FakeStore.billCounter`, creates the [Bill],
-  /// and posts its one backing [LedgerEntry] - all synchronously, with no
-  /// `await` in between, which is what keeps two "concurrent" calls from
-  /// ever claiming the same number in a single-threaded isolate (see
-  /// `FakeStore.billCounter`'s doc comment).
+  /// and - unless [Bill.isWalkIn] - posts its one backing [LedgerEntry], all
+  /// synchronously, with no `await` in between, which is what keeps two
+  /// "concurrent" calls from ever claiming the same number in a
+  /// single-threaded isolate (see `FakeStore.billCounter`'s doc comment). A
+  /// walk-in bill has no party to validate or post an entry against - see
+  /// that getter's doc comment.
   @override
   Future<String> createBill(Bill bill) async {
-    final party =
-        _store.parties.firstWhereOrNull((p) => p.id == bill.partyId);
-    if (party == null) {
+    final party = bill.partyId == null
+        ? null
+        : _store.parties.firstWhereOrNull((p) => p.id == bill.partyId);
+    if (bill.partyId != null && party == null) {
       throw StateError(
         'Ledger party ${bill.partyId} does not exist. Add the party before '
         'billing it.',
@@ -677,6 +680,8 @@ class FakeBillRepository implements BillRepository {
       gstin: bill.gstin,
       gstPercent: bill.gstPercent,
       externalReference: bill.externalReference,
+      customerName: bill.customerName,
+      customerPhone: bill.customerPhone,
       note: bill.note,
       createdAt: DateTime.now(),
       createdBy: bill.createdBy,
@@ -721,29 +726,33 @@ class FakeBillRepository implements BillRepository {
 
     _store.bills[id] = created;
 
-    final direction = LedgerEntryType.bill.directionFor(party.partyType);
-    _store.ledgerEntries.putIfAbsent(bill.partyId, () => <LedgerEntry>[]).add(
-          LedgerEntry(
-            id: id,
-            partyId: bill.partyId,
-            type: LedgerEntryType.bill,
-            amount: created.total,
-            direction: direction,
-            date: created.date,
-            refType: 'bill',
-            refId: id,
-            createdAt: DateTime.now(),
-          ),
-        );
+    if (party != null) {
+      final direction = LedgerEntryType.bill.directionFor(party.partyType);
+      _store.ledgerEntries.putIfAbsent(party.id, () => <LedgerEntry>[]).add(
+            LedgerEntry(
+              id: id,
+              partyId: party.id,
+              type: LedgerEntryType.bill,
+              amount: created.total,
+              direction: direction,
+              date: created.date,
+              refType: 'bill',
+              refId: id,
+              createdAt: DateTime.now(),
+            ),
+          );
+      _store.ledgerTick.bump();
+    }
 
     _store.billTick.bump();
-    _store.ledgerTick.bump();
     return id;
   }
 
   /// Voids [id] and its linked entry together, synchronously - see
   /// [FakeLedgerRepository.voidEntry]'s doc comment for why no `await`
-  /// between the two writes is what makes this one atomic unit here.
+  /// between the two writes is what makes this one atomic unit here. A
+  /// walk-in bill ([Bill.isWalkIn]) has no linked entry - voiding one only
+  /// ever marks the bill itself.
   @override
   Future<void> voidBill(
     String id, {
@@ -756,6 +765,11 @@ class FakeBillRepository implements BillRepository {
     final voidedAt = DateTime.now();
     _store.bills[id] =
         bill.copyWith(voidedAt: voidedAt, voidedBy: by, voidReason: reason);
+
+    if (bill.partyId == null) {
+      _store.billTick.bump();
+      return;
+    }
 
     final list = _store.ledgerEntries[bill.partyId];
     final i = list?.indexWhere((e) => e.id == id) ?? -1;

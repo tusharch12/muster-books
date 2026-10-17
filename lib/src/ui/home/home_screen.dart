@@ -450,13 +450,9 @@ class _RecentActivitySection extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const _Eyebrow('Recent activity'),
-        for (var i = 0; i < bills.length; i++) ...[
-          _RecentBillRow(bill: bills[i]),
-          if (i != bills.length - 1)
-            Divider(height: 1, color: scheme.outlineVariant),
-        ],
-        InkWell(
+        Row(
+          children: [ const _Eyebrow('Recent activity'),
+          InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(builder: (_) => const ActivityScreen()),
@@ -471,7 +467,16 @@ class _RecentActivitySection extends ConsumerWidget {
               ),
             ),
           ),
+        ),],
         ),
+       
+
+        for (var i = 0; i < bills.length; i++) ...[
+          _RecentBillRow(bill: bills[i]),
+          if (i != bills.length - 1)
+            Divider(height: 1, color: scheme.outlineVariant),
+        ],
+        
       ],
     );
   }
@@ -484,18 +489,24 @@ class _RecentBillRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final party = ref.watch(ledgerPartyProvider(bill.partyId));
-    // The party behind a bill should always exist - a bill cannot be posted
-    // without one. If it is ever missing (deleted mid-stream, or the parties
-    // stream has not loaded yet), skip the row rather than guess a direction
-    // and colour that could be wrong.
-    if (party == null) return const SizedBox.shrink();
+    // A walk-in bill ([Bill.isWalkIn]) has no [LedgerParty] behind it at all
+    // - that is the point of one, not a data problem - so it is displayed
+    // from [Bill.customerName] instead of skipping the row. Any other bill
+    // still should always have a party; if one is ever missing (deleted
+    // mid-stream, or the parties stream has not loaded yet), skip the row
+    // rather than guess a direction and colour that could be wrong.
+    final party =
+        bill.partyId == null ? null : ref.watch(ledgerPartyProvider(bill.partyId!));
+    if (!bill.isWalkIn && party == null) return const SizedBox.shrink();
 
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final symbol = ref.watch(currencySymbolProvider);
     final days = DateTime.now().difference(bill.date).inDays;
-    final isCustomer = party.partyType == LedgerPartyType.customer;
+    // A walk-in is always a sale - see `CreateBillScreen._showWalkInToggle`'s
+    // doc comment: the toggle only ever exists on the customer direction.
+    final isCustomer = bill.isWalkIn || party!.partyType == LedgerPartyType.customer;
+    final name = bill.isWalkIn ? (bill.customerName ?? 'Walk-in') : party!.name;
     final tagColor = isCustomer ? scheme.primary : scheme.tertiary;
     final tag = isCustomer ? 'Billed · ${days}d' : 'Purchased · ${days}d';
 
@@ -515,7 +526,7 @@ class _RecentBillRow extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    party.name,
+                    name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),

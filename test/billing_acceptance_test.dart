@@ -140,7 +140,7 @@ void main() {
       // LedgerEntry whose amount is bill.total.
       final correctlyPostedEntry = LedgerEntry(
         id: 'e1',
-        partyId: bill.partyId,
+        partyId: bill.partyId!,
         type: LedgerEntryType.bill,
         amount: bill.total,
         direction:
@@ -530,7 +530,7 @@ void main() {
       // that reasoning instead of reading it off a field built for it).
       final entryIfPostedNaively = LedgerEntry(
         id: 'e',
-        partyId: bill.partyId,
+        partyId: bill.partyId!,
         type: LedgerEntryType.bill,
         amount: bill.total,
         direction:

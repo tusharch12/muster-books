@@ -66,17 +66,53 @@ class FirebaseBillRepository implements BillRepository {
     return Bill.fromMap(snap.id, dataOf(snap));
   }
 
-  /// Creates [bill], claims its [Bill.billNumber], and posts its one backing
-  /// [LedgerEntry] - all inside one [runTransaction]. See this class's doc
-  /// comment for why the counter read-then-increment specifically needs a
-  /// transaction rather than a batch.
+  /// Creates [bill], claims its [Bill.billNumber], and - unless
+  /// [Bill.isWalkIn] - posts its one backing [LedgerEntry], all inside one
+  /// [runTransaction]. See this class's doc comment for why the counter
+  /// read-then-increment specifically needs a transaction rather than a
+  /// batch; see `Bill.isWalkIn`'s doc comment for why a walk-in bill skips
+  /// the party lookup and the ledger entry entirely - it has no account to
+  /// validate against or post a balance change to.
   @override
   Future<String> createBill(Bill bill) async {
-    final partyRef = _refs.ledgerParty(bill.partyId);
     final billId = _refs.newId(_refs.bills);
     final billRef = _refs.bill(billId);
-    final entryRef = _refs.ledgerEntries(bill.partyId).doc(billId);
     final counterRef = _refs.billNumberCounter;
+
+    if (bill.partyId == null) {
+      await _refs.db.runTransaction((tx) async {
+        final counterSnap = await tx.get(counterRef);
+        final current = counterSnap.exists
+            ? ((counterSnap.data()?['value'] as num?)?.toInt() ?? 0)
+            : 0;
+        final billNumber = current + 1;
+
+        final created = Bill(
+          id: billId,
+          billNumber: billNumber,
+          date: dateOnly(bill.date),
+          lineItems: bill.lineItems,
+          discount: bill.discount,
+          gstin: bill.gstin,
+          gstPercent: bill.gstPercent,
+          customerName: bill.customerName,
+          customerPhone: bill.customerPhone,
+          note: bill.note,
+          createdBy: bill.createdBy,
+        );
+        _checkNotNegative(created);
+
+        tx.set(counterRef, {'value': billNumber});
+        tx.set(
+          billRef,
+          toFirestore({...created.toMap(), 'createdAt': serverNow()}),
+        );
+      });
+      return billId;
+    }
+
+    final partyRef = _refs.ledgerParty(bill.partyId!);
+    final entryRef = _refs.ledgerEntries(bill.partyId!).doc(billId);
 
     await _refs.db.runTransaction((tx) async {
       final partySnap = await tx.get(partyRef);
@@ -109,40 +145,12 @@ class FirebaseBillRepository implements BillRepository {
         note: bill.note,
         createdBy: bill.createdBy,
       );
-
-      // See the identical guard and its reasoning in
-      // FakeBillRepository.createBill (fake_repositories.dart) - checked
-      // line-by-line first, then at the bill level, so the thrown message
-      // can say *which* discount - an item's or the bill's - is the one
-      // that is too large, rather than only reporting the end result.
-      for (final line in created.lineItems) {
-        if (line.netAmount < 0) {
-          throw StateError(
-            'Line "${line.description}"\'s own discount '
-            '(₹${line.discount?.amountOff(line.grossAmount)}) exceeds that '
-            'line\'s amount (₹${line.grossAmount}). Reduce this line\'s '
-            'discount before posting.',
-          );
-        }
-      }
-      if (created.subtotalAfterDiscount < 0) {
-        throw StateError(
-          'The bill discount (₹${created.discount?.amountOff(created.itemSubtotal)}) '
-          'exceeds the item subtotal (₹${created.itemSubtotal}). Reduce the '
-          'bill discount before posting.',
-        );
-      }
-      if (created.total < 0) {
-        throw StateError(
-          'This bill\'s total (₹${created.total}) is negative. Reduce the '
-          'discount or GST before posting.',
-        );
-      }
+      _checkNotNegative(created);
 
       final direction = LedgerEntryType.bill.directionFor(partyType);
       final entry = LedgerEntry(
         id: billId,
-        partyId: bill.partyId,
+        partyId: bill.partyId!,
         type: LedgerEntryType.bill,
         amount: created.total,
         direction: direction,
@@ -172,12 +180,51 @@ class FirebaseBillRepository implements BillRepository {
     return billId;
   }
 
+  /// A discount larger than what it is applied against makes either a
+  /// line's `netAmount` or the bill's `subtotalAfterDiscount` (and so
+  /// `total`) negative. Posted verbatim, that would invert the ledger
+  /// direction - an over-discounted SALE would read as REDUCING what the
+  /// customer owes instead of charging them a smaller amount. Reject rather
+  /// than clamp: clamping would silently charge a different figure than
+  /// what was typed, with no indication to the person who typed it. Checked
+  /// line-by-line first, then at the bill level, so the thrown message can
+  /// say *which* discount - an item's or the bill's - is the one that is
+  /// too large, rather than only reporting the end result. Shared by both
+  /// branches of [createBill] - see the identical guard and its reasoning in
+  /// `FakeBillRepository.createBill` (fake_repositories.dart).
+  void _checkNotNegative(Bill created) {
+    for (final line in created.lineItems) {
+      if (line.netAmount < 0) {
+        throw StateError(
+          'Line "${line.description}"\'s own discount '
+          '(₹${line.discount?.amountOff(line.grossAmount)}) exceeds that '
+          'line\'s amount (₹${line.grossAmount}). Reduce this line\'s '
+          'discount before posting.',
+        );
+      }
+    }
+    if (created.subtotalAfterDiscount < 0) {
+      throw StateError(
+        'The bill discount (₹${created.discount?.amountOff(created.itemSubtotal)}) '
+        'exceeds the item subtotal (₹${created.itemSubtotal}). Reduce the '
+        'bill discount before posting.',
+      );
+    }
+    if (created.total < 0) {
+      throw StateError(
+        'This bill\'s total (₹${created.total}) is negative. Reduce the '
+        'discount or GST before posting.',
+      );
+    }
+  }
+
   /// Voids [id] and its linked [LedgerEntry] together, reversing the
   /// balance effect in the same transaction - see
   /// [LedgerRepository.voidEntry]'s doc comment for why an inverse
   /// `FieldValue.increment` is safe here, and [Bill]'s class doc comment for
   /// why the bill and its entry must never be allowed to disagree on
-  /// voided-ness.
+  /// voided-ness. A walk-in bill ([Bill.isWalkIn]) has neither - voiding one
+  /// only ever marks the bill document itself.
   @override
   Future<void> voidBill(
     String id, {
@@ -192,8 +239,20 @@ class FirebaseBillRepository implements BillRepository {
       final bill = Bill.fromMap(billSnap.id, dataOf(billSnap));
       if (bill.isVoided) return;
 
-      final partyRef = _refs.ledgerParty(bill.partyId);
-      final entryRef = _refs.ledgerEntries(bill.partyId).doc(id);
+      if (bill.partyId == null) {
+        tx.update(
+          billRef,
+          toFirestore({
+            'voidedAt': serverNow(),
+            'voidedBy': by,
+            'voidReason': reason,
+          }),
+        );
+        return;
+      }
+
+      final partyRef = _refs.ledgerParty(bill.partyId!);
+      final entryRef = _refs.ledgerEntries(bill.partyId!).doc(id);
       final entrySnap = await tx.get(entryRef);
       final partySnap = await tx.get(partyRef);
 

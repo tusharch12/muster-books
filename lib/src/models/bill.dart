@@ -68,19 +68,22 @@ import 'converters.dart';
 /// [subtotalAfterDiscount], so a percentage discount flows into the tax
 /// calculation correctly by construction, rather than being avoided.
 ///
-/// **A bill posts exactly one [LedgerEntry]**, of type
-/// `LedgerEntryType.bill`, linked back by `refType == 'bill'` and
-/// `refId == bill.id`. That entry's `amount` must equal this bill's [total]
-/// - the fully-discounted, tax-inclusive figure - because the ledger only
-/// ever needs to know what the account was charged, not how that figure was
-/// built up from lines. Posting the bill document and its ledger entry is
-/// one atomic unit (a Firestore repository concern, not this model's); so
-/// is voiding one, which must void both the [Bill] and its linked
-/// [LedgerEntry] together, in the same transaction - a bill that reads as
-/// voided while its entry still counts toward the party's
+/// **A bill posts exactly one [LedgerEntry] - unless [isWalkIn].** The
+/// normal case links back by `refType == 'bill'` and `refId == bill.id`,
+/// of type `LedgerEntryType.bill`, whose `amount` must equal this bill's
+/// [total] - the fully-discounted, tax-inclusive figure - because the ledger
+/// only ever needs to know what the account was charged, not how that
+/// figure was built up from lines. Posting the bill document and its ledger
+/// entry is one atomic unit (a Firestore repository concern, not this
+/// model's); so is voiding one, which must void both the [Bill] and its
+/// linked [LedgerEntry] together, in the same transaction - a bill that
+/// reads as voided while its entry still counts toward the party's
 /// [LedgerParty.balance] is exactly the drift this app has been careful to
 /// avoid everywhere else (see [LedgerEntry.isVoided] and
-/// [LedgerParty.balance]'s doc comments).
+/// [LedgerParty.balance]'s doc comments). A **walk-in** bill ([isWalkIn])
+/// has no [LedgerParty] to post an entry against at all - it is paid in
+/// full at the moment of billing, by design, so there is no balance for an
+/// entry to move.
 ///
 /// **The negative-total guard's job got bigger, not different.** A
 /// previous QA pass found that an over-sized discount could drive [total]
@@ -100,7 +103,7 @@ import 'converters.dart';
 class Bill {
   const Bill({
     required this.id,
-    required this.partyId,
+    this.partyId,
     required this.billNumber,
     required this.date,
     required this.lineItems,
@@ -108,6 +111,8 @@ class Bill {
     this.gstin,
     this.gstPercent,
     this.externalReference,
+    this.customerName,
+    this.customerPhone,
     this.note,
     this.createdAt,
     this.createdBy,
@@ -119,8 +124,29 @@ class Bill {
   final String id;
 
   /// The [LedgerParty] this bill is against - a customer being invoiced, or
-  /// a supplier whose bill is being recorded.
-  final String partyId;
+  /// a supplier whose bill is being recorded. Null for a **walk-in** bill -
+  /// see [isWalkIn] and [customerName] - the one case where a sales bill
+  /// exists with no tracked account behind it at all.
+  final String? partyId;
+
+  /// Set only when [isWalkIn] - the name typed directly on a walk-in bill,
+  /// since there is no [LedgerParty] to read it from. Required by the UI for
+  /// a walk-in bill (every bill names who it was billed to, one way or the
+  /// other); never set for a bill with a real [partyId].
+  final String? customerName;
+
+  /// Optional, same house rule as every other free-form phone field
+  /// (`Worker.phone`, `LedgerParty.phone`) - unvalidated here, never set for
+  /// a bill with a real [partyId].
+  final String? customerPhone;
+
+  /// True for a walk-in sale: billed and paid in full at the moment of
+  /// billing, with no [LedgerParty] account to track a balance on and so no
+  /// linked [LedgerEntry] either - see the class doc comment's "exactly one
+  /// LedgerEntry" rule, which this is the one deliberate exception to.
+  /// Customer-direction only; there is no walk-in concept for a purchase
+  /// bill, which always needs a real supplier account to reconcile against.
+  bool get isWalkIn => partyId == null;
 
   /// **PROVISIONAL - read this before relying on it for anything legal.**
   ///
@@ -322,6 +348,8 @@ class Bill {
         'gstin': gstin,
         'gstPercent': gstPercent,
         'externalReference': externalReference,
+        'customerName': customerName,
+        'customerPhone': customerPhone,
         'note': note,
         'createdAt': createdAt,
         'createdBy': createdBy,
@@ -332,7 +360,10 @@ class Bill {
 
   factory Bill.fromMap(String id, Map<String, Object?> map) => Bill(
         id: id,
-        partyId: map['partyId'] as String? ?? '',
+        // Not `?? ''`: an empty string and "no party at all" (a walk-in
+        // bill) are different things, and `isWalkIn` needs to tell them
+        // apart - see that getter's doc comment.
+        partyId: map['partyId'] as String?,
         billNumber: asInt(map['billNumber']),
         date: asDate(map['date']),
         lineItems: [
@@ -344,6 +375,8 @@ class Bill {
         gstPercent:
             map['gstPercent'] == null ? null : asDouble(map['gstPercent']),
         externalReference: map['externalReference'] as String?,
+        customerName: map['customerName'] as String?,
+        customerPhone: map['customerPhone'] as String?,
         note: map['note'] as String?,
         createdAt: asDateOrNull(map['createdAt']),
         createdBy: map['createdBy'] as String?,

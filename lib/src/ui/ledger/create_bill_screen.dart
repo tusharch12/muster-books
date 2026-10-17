@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/attendance_cycle.dart';
 import '../../core/discount.dart';
 import '../../core/enums.dart';
+import '../../models/bill.dart';
 import '../../models/bill_line_item.dart';
 import '../../models/ledger.dart';
 import '../../providers/bill_providers.dart';
@@ -29,11 +30,25 @@ class CreateBillScreen extends ConsumerStatefulWidget {
   const CreateBillScreen({
     this.partyId,
     this.partyType = LedgerPartyType.customer,
+    this.editing,
     super.key,
   });
 
   final String? partyId;
   final LedgerPartyType partyType;
+
+  /// **Correction mode, purchase bills only.** When set, this screen is not
+  /// raising a new bill but fixing a data-entry mistake on this one (wrong
+  /// description, qty, rate - see the owner's own framing on
+  /// `BillDetailScreen`'s "Edit" action). Every field below is pre-filled
+  /// from it, and saving voids [editing] (reason auto-supplied, never typed
+  /// by the admin - see `_confirmAndPost`) and posts a fresh [Bill] with the
+  /// corrected values in its place, rather than calling `createBill` alone.
+  /// There is deliberately no in-place edit: the ledger's "never changes
+  /// once posted" rule (see `BillRepository.voidBill`'s doc comment) applies
+  /// here exactly as it does everywhere else; this screen just makes the
+  /// void-then-recreate read as one action to the admin.
+  final Bill? editing;
 
   @override
   ConsumerState<CreateBillScreen> createState() => _CreateBillScreenState();
@@ -41,8 +56,9 @@ class CreateBillScreen extends ConsumerStatefulWidget {
 
 /// `18` for a whole rate, `18.5` for a fractional one - no trailing zero.
 /// Shared by every discount/GST label on this screen.
-String _fmtPercent(double value) =>
-    value == value.roundToDouble() ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+String _fmtPercent(double value) => value == value.roundToDouble()
+    ? value.toStringAsFixed(0)
+    : value.toStringAsFixed(1);
 
 /// A percentage discount or GST rate over 100% is always a typo, not a
 /// legitimate rate - everything else about a discount's size (a flat amount
@@ -56,13 +72,21 @@ String? _percentValidator(DiscountType type, String? raw) {
 }
 
 class _LineItemRow {
-  _LineItemRow({String description = '', double? quantity, double? rate})
-      : description = TextEditingController(text: description),
-        quantity = TextEditingController(
-          text: quantity == null ? '' : Fmt.days(quantity),
-        ),
-        rate = TextEditingController(text: rate?.toStringAsFixed(0) ?? ''),
-        discountValue = TextEditingController();
+  _LineItemRow({
+    String description = '',
+    double? quantity,
+    double? rate,
+    Discount? discount,
+  }) : description = TextEditingController(text: description),
+       quantity = TextEditingController(
+         text: quantity == null ? '' : Fmt.days(quantity),
+       ),
+       rate = TextEditingController(text: rate?.toStringAsFixed(0) ?? ''),
+       discountValue = TextEditingController(
+         text: discount == null ? '' : _fmtPercent(discount.value),
+       ),
+       discountEnabled = discount != null,
+       discountType = discount?.type ?? DiscountType.flat;
 
   final TextEditingController description;
   final TextEditingController quantity;
@@ -71,9 +95,11 @@ class _LineItemRow {
 
   /// Collapsed by default - see the class doc comment on [CreateBillScreen]:
   /// most lines never need their own discount, so the field for one is
-  /// hidden until a "+ Add discount" affordance reveals it.
-  bool discountEnabled = false;
-  DiscountType discountType = DiscountType.flat;
+  /// hidden until a "+ Add discount" affordance reveals it. Starts open,
+  /// pre-set from [discount], when this row was built from an existing
+  /// line's data (see [CreateBillScreen.editing]).
+  bool discountEnabled;
+  DiscountType discountType;
 
   double get grossAmount =>
       (double.tryParse(quantity.text.trim()) ?? 0) *
@@ -107,6 +133,15 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
   final _note = TextEditingController();
   final _lines = <_LineItemRow>[_LineItemRow()];
 
+  /// A walk-in sale: billed and paid in full on the spot, with no
+  /// [LedgerParty] account behind it at all - see `Bill.isWalkIn`'s doc
+  /// comment. Only ever offered when [_showWalkInToggle] holds; false
+  /// everywhere else, including every purchase-bill screen, where a walk-in
+  /// has no meaning (see that getter's doc comment).
+  bool _isWalkIn = false;
+  final _customerName = TextEditingController();
+  final _customerPhone = TextEditingController();
+
   /// Same progressive-disclosure shape as a line's own discount, one level
   /// up - see [_LineItemRow.discountEnabled].
   bool _billDiscountEnabled = false;
@@ -121,6 +156,46 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
   void initState() {
     super.initState();
     _partyId = widget.partyId;
+    final editing = widget.editing;
+    if (editing != null) _prefillFrom(editing);
+  }
+
+  /// Correction mode's setup - see [CreateBillScreen.editing]. Every
+  /// controller and flag this screen reads from gets the existing bill's
+  /// current value, so the admin lands on what looks like that same bill,
+  /// just editable, rather than a blank form they have to redo from memory.
+  void _prefillFrom(Bill editing) {
+    _date = editing.date;
+    _gstin.text = editing.gstin ?? '';
+    _gstPercent.text = editing.gstPercent == null
+        ? ''
+        : _fmtPercent(editing.gstPercent!);
+    _externalReference.text = editing.externalReference ?? '';
+    _note.text = editing.note ?? '';
+
+    final discount = editing.discount;
+    _billDiscountEnabled = discount != null;
+    _billDiscountType = discount?.type ?? DiscountType.flat;
+    _billDiscountValue.text = discount == null
+        ? ''
+        : _fmtPercent(discount.value);
+
+    // The default single empty row from the field initializer above is not
+    // wanted once there is a real bill's lines to show instead.
+    for (final line in _lines) {
+      line.dispose();
+    }
+    _lines
+      ..clear()
+      ..addAll([
+        for (final line in editing.lineItems)
+          _LineItemRow(
+            description: line.description,
+            quantity: line.quantity,
+            rate: line.rate,
+            discount: line.discount,
+          ),
+      ]);
   }
 
   @override
@@ -130,11 +205,23 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
     _externalReference.dispose();
     _note.dispose();
     _billDiscountValue.dispose();
+    _customerName.dispose();
+    _customerPhone.dispose();
     for (final line in _lines) {
       line.dispose();
     }
     super.dispose();
   }
+
+  /// The toggle only makes sense where this screen's whole job is still
+  /// "pick or add a customer" - once a specific party is already locked in
+  /// (opened from inside that party's own Bills tab), billing *that*
+  /// customer is unambiguous and a walk-in option would just be confusing.
+  /// Customer-direction only: a purchase bill always needs a real supplier
+  /// account to reconcile against, so there is no walk-in reading of one -
+  /// see `Bill.isWalkIn`'s doc comment.
+  bool get _showWalkInToggle =>
+      widget.partyId == null && widget.partyType == LedgerPartyType.customer;
 
   /// Sum of every line's [_LineItemRow.netAmount] - i.e. after each line's
   /// own discount, but before the bill-level one. Mirrors `Bill.itemSubtotal`
@@ -159,7 +246,8 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
     return (value == null || value <= 0) ? null : value;
   }
 
-  double get _taxAmount => _subtotalAfterDiscount * (_gstPercentValue ?? 0) / 100;
+  double get _taxAmount =>
+      _subtotalAfterDiscount * (_gstPercentValue ?? 0) / 100;
 
   double get _total => _subtotalAfterDiscount + _taxAmount;
 
@@ -169,20 +257,70 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
     final symbol = ref.watch(currencySymbolProvider);
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final party = _partyId == null ? null : ref.watch(ledgerPartyProvider(_partyId!));
+    final party = _partyId == null
+        ? null
+        : ref.watch(ledgerPartyProvider(_partyId!));
+
+    // Correction mode reads as its own, plainly-worded action - not a
+    // "new" bill - so the admin is never confused about what is about to
+    // happen: see [CreateBillScreen.editing]'s doc comment.
+    final isEditing = widget.editing != null;
 
     return Scaffold(
-      appBar: AppBar(title: Text('New ${vocab.billLabel.toLowerCase()}')),
+      appBar: AppBar(
+        title: Text(
+          isEditing
+              ? 'Edit purchase bill'
+              : 'New ${vocab.billLabel.toLowerCase()}',
+        ),
+      ),
       body: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 120),
           children: [
-            _PartyCard(
-              party: party,
-              vocab: vocab,
-              onChange: () => _pickParty(vocab),
-            ),
+            if (_showWalkInToggle) ...[
+              SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment(
+                    value: false,
+                    label: Text(vocab.partyNounCapital),
+                  ),
+                  const ButtonSegment(value: true, label: Text('Walk-in sale')),
+                ],
+                selected: {_isWalkIn},
+                onSelectionChanged: (s) => setState(() => _isWalkIn = s.first),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (_isWalkIn) ...[
+              TextFormField(
+                controller: _customerName,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Customer name'),
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Enter a customer name'
+                    : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _customerPhone,
+                keyboardType: TextInputType.phone,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(10),
+                ],
+                decoration: const InputDecoration(
+                  labelText: 'Phone (optional)',
+                  prefixText: '+91 ',
+                ),
+              ),
+            ] else
+              _PartyCard(
+                party: party,
+                vocab: vocab,
+                onChange: () => _pickParty(vocab),
+              ),
             const SizedBox(height: 14),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -217,7 +355,10 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
               ),
             ],
             const SizedBox(height: 10),
-            Text('Line items', style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            Text(
+              'Line items',
+              style: text.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            ),
             const SizedBox(height: 8),
             for (var i = 0; i < _lines.length; i++)
               _LineItemCard(
@@ -227,9 +368,9 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
                 onChanged: () => setState(() {}),
                 onRemove: _lines.length > 1
                     ? () => setState(() {
-                          _lines[i].dispose();
-                          _lines.removeAt(i);
-                        })
+                        _lines[i].dispose();
+                        _lines.removeAt(i);
+                      })
                     : null,
               ),
             OutlinedButton.icon(
@@ -275,9 +416,11 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
                     ),
                     if (_billDiscount case final d?) ...[
                       _TotalRow(
-                        label: 'Bill discount'
+                        label:
+                            'Bill discount'
                             '${d.type == DiscountType.percent ? ' (${_fmtPercent(d.value)}%)' : ''}',
-                        value: '- ${Fmt.money(d.amountOff(_itemSubtotal), symbol)}',
+                        value:
+                            '- ${Fmt.money(d.amountOff(_itemSubtotal), symbol)}',
                       ),
                       _TotalRow(
                         label: 'Subtotal after discount',
@@ -308,7 +451,11 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
           child: FilledButton.icon(
             onPressed: _saving ? null : () => _confirmAndPost(vocab, symbol),
             icon: const Icon(Icons.check),
-            label: Text('Post ${vocab.billLabel.toLowerCase()}'),
+            label: Text(
+              isEditing
+                  ? 'Save corrected bill'
+                  : 'Post ${vocab.billLabel.toLowerCase()}',
+            ),
           ),
         ),
       ),
@@ -333,10 +480,9 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
           children: [
             Text(
               'Choose a ${vocab.partyNoun}',
-              style: Theme.of(sheetContext)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700),
+              style: Theme.of(
+                sheetContext,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 10),
             if (parties.isEmpty)
@@ -366,8 +512,9 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
             ),
             const SizedBox(height: 10),
             FilledButton(
-              onPressed: () =>
-                  Navigator.of(sheetContext).pop('_new_:${addController.text.trim()}'),
+              onPressed: () => Navigator.of(
+                sheetContext,
+              ).pop('_new_:${addController.text.trim()}'),
               child: const Text('Add and use this one'),
             ),
           ],
@@ -380,10 +527,9 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
     if (pickedId.startsWith('_new_:')) {
       final name = pickedId.substring('_new_:'.length);
       if (name.isEmpty) return;
-      final id = await ref.read(ledgerControllerProvider).addParty(
-            type: widget.partyType,
-            name: name,
-          );
+      final id = await ref
+          .read(ledgerControllerProvider)
+          .addParty(type: widget.partyType, name: name);
       setState(() => _partyId = id);
       return;
     }
@@ -392,8 +538,8 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
 
   Future<void> _confirmAndPost(LedgerVocabulary vocab, String symbol) async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-    final partyId = _partyId;
-    if (partyId == null) {
+    final partyId = _isWalkIn ? null : _partyId;
+    if (!_isWalkIn && partyId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Choose a ${vocab.partyNoun} first')),
       );
@@ -406,16 +552,30 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
       return;
     }
 
-    final party = ref.read(ledgerPartyProvider(partyId));
+    final party = partyId == null
+        ? null
+        : ref.read(ledgerPartyProvider(partyId));
+    final billedTo = _isWalkIn ? _customerName.text.trim() : party?.name;
+    final editing = widget.editing;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Post this ${vocab.billLabel.toLowerCase()}?'),
+        title: Text(
+          editing != null
+              ? 'Save this correction?'
+              : 'Post this ${vocab.billLabel.toLowerCase()}?',
+        ),
         content: Text(
-          '${Fmt.money(_total, symbol)} will be posted to '
-          '${party?.name ?? 'this account'} right now - there is no draft '
-          'stage. Once posted, it can only be reversed by an admin voiding '
-          'it; it cannot be edited or deleted.',
+          editing != null
+              ? 'Bill #${editing.billNumber} will be voided and replaced '
+                    'with this corrected version, posting '
+                    '${Fmt.money(_total, symbol)} to '
+                    '${billedTo?.isNotEmpty == true ? billedTo : 'this account'}. '
+                    'This cannot be undone.'
+              : '${Fmt.money(_total, symbol)} will be posted to '
+                    '${billedTo?.isNotEmpty == true ? billedTo : 'this account'} right '
+                    'now - there is no draft stage. Once posted, it can only be '
+                    'reversed by an admin voiding it; it cannot be edited or deleted.',
         ),
         actions: [
           TextButton(
@@ -424,7 +584,7 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Post now'),
+            child: Text(editing != null ? 'Save now' : 'Post now'),
           ),
         ],
       ),
@@ -446,31 +606,60 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
             ),
       ];
       final by = ref.read(actorProvider);
-      await ref.read(billControllerProvider).createBill(
-            partyId: partyId,
-            date: _date,
-            lineItems: lineItems,
-            discount: _billDiscount,
-            gstin: _gstin.text.trim().isEmpty ? null : _gstin.text.trim(),
-            gstPercent: _gstPercentValue,
-            externalReference: widget.partyType == LedgerPartyType.supplier
-                ? _externalReference.text
-                : null,
-            note: _note.text,
-            createdBy: by,
-          );
-      if (mounted) Navigator.of(context).pop();
+      final billController = ref.read(billControllerProvider);
+
+      // Correction mode: void the mistaken bill first, using the same
+      // tested machinery as the manual void action, with a reason supplied
+      // automatically - typing one for every typo-fix would add friction to
+      // a flow whose entire point is to be low-friction (see
+      // [CreateBillScreen.editing]'s doc comment). Only once that succeeds
+      // does the corrected replacement get posted below; if it throws, the
+      // catch blocks below fire and the create call never runs, so a failed
+      // void never leaves two live bills behind.
+      if (editing != null) {
+        await billController.voidBill(
+          editing.id,
+          by: by,
+          reason: 'Edited by $by - replaced with a corrected entry.',
+        );
+      }
+
+      await billController.createBill(
+        partyId: partyId,
+        customerName: _isWalkIn ? _customerName.text : null,
+        customerPhone: _isWalkIn ? _customerPhone.text : null,
+        date: _date,
+        lineItems: lineItems,
+        discount: _billDiscount,
+        gstin: _gstin.text.trim().isEmpty ? null : _gstin.text.trim(),
+        gstPercent: _gstPercentValue,
+        externalReference: widget.partyType == LedgerPartyType.supplier
+            ? _externalReference.text
+            : null,
+        note: _note.text,
+        createdBy: by,
+      );
+      if (mounted) {
+        final navigator = Navigator.of(context);
+        navigator.pop();
+        // Also pop the old bill's own detail screen beneath this one - it
+        // now shows voided, so there is nothing left there worth returning
+        // to; this lands the admin back on the Bills list instead, same as
+        // the normal create flow's single pop does when there is no such
+        // screen underneath to skip.
+        if (editing != null) navigator.pop();
+      }
     } on StateError catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not post this bill. $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not post this bill. $e')));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -479,7 +668,11 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
 }
 
 class _PartyCard extends StatelessWidget {
-  const _PartyCard({required this.party, required this.vocab, required this.onChange});
+  const _PartyCard({
+    required this.party,
+    required this.vocab,
+    required this.onChange,
+  });
 
   final LedgerParty? party;
   final LedgerVocabulary vocab;
@@ -560,7 +753,9 @@ class _LineItemCard extends StatelessWidget {
                 Expanded(
                   child: TextFormField(
                     controller: row.quantity,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                     ],
@@ -572,11 +767,16 @@ class _LineItemCard extends StatelessWidget {
                 Expanded(
                   child: TextFormField(
                     controller: row.rate,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                     ],
-                    decoration: InputDecoration(labelText: 'Rate', prefixText: '$symbol '),
+                    decoration: InputDecoration(
+                      labelText: 'Rate',
+                      prefixText: '$symbol ',
+                    ),
                     onChanged: (_) => onChanged(),
                   ),
                 ),
@@ -594,7 +794,9 @@ class _LineItemCard extends StatelessWidget {
                               color: scheme.onSurfaceVariant,
                               decoration: TextDecoration.lineThrough,
                               fontFamily: 'IBM Plex Mono',
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         Text(
@@ -630,8 +832,14 @@ class _LineItemCard extends StatelessWidget {
                 children: [
                   SegmentedButton<DiscountType>(
                     segments: const [
-                      ButtonSegment(value: DiscountType.flat, label: Text('Flat')),
-                      ButtonSegment(value: DiscountType.percent, label: Text('%')),
+                      ButtonSegment(
+                        value: DiscountType.flat,
+                        label: Text('Flat'),
+                      ),
+                      ButtonSegment(
+                        value: DiscountType.percent,
+                        label: Text('%'),
+                      ),
                     ],
                     selected: {row.discountType},
                     showSelectedIcon: false,
@@ -644,17 +852,21 @@ class _LineItemCard extends StatelessWidget {
                   Expanded(
                     child: TextFormField(
                       controller: row.discountValue,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                       ],
                       decoration: InputDecoration(
                         labelText: 'Discount',
                         isDense: true,
-                        prefixText:
-                            row.discountType == DiscountType.flat ? '$symbol ' : null,
-                        suffixText:
-                            row.discountType == DiscountType.percent ? '%' : null,
+                        prefixText: row.discountType == DiscountType.flat
+                            ? '$symbol '
+                            : null,
+                        suffixText: row.discountType == DiscountType.percent
+                            ? '%'
+                            : null,
                       ),
                       validator: (v) => _percentValidator(row.discountType, v),
                       onChanged: (_) => onChanged(),
@@ -736,8 +948,14 @@ class _BillDiscountCard extends StatelessWidget {
             const SizedBox(height: 10),
             SegmentedButton<DiscountType>(
               segments: const [
-                ButtonSegment(value: DiscountType.flat, label: Text('Flat amount')),
-                ButtonSegment(value: DiscountType.percent, label: Text('Percentage')),
+                ButtonSegment(
+                  value: DiscountType.flat,
+                  label: Text('Flat amount'),
+                ),
+                ButtonSegment(
+                  value: DiscountType.percent,
+                  label: Text('Percentage'),
+                ),
               ],
               selected: {type},
               showSelectedIcon: false,
@@ -746,8 +964,12 @@ class _BillDiscountCard extends StatelessWidget {
             const SizedBox(height: 10),
             TextFormField(
               controller: controller,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              ],
               decoration: InputDecoration(
                 labelText: 'Discount',
                 prefixText: type == DiscountType.flat ? '$symbol ' : null,
@@ -816,7 +1038,9 @@ class _GstReferenceCard extends StatelessWidget {
           TextFormField(
             controller: gstPercent,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+            ],
             decoration: const InputDecoration(
               labelText: 'GST % (optional)',
               suffixText: '%',
@@ -831,7 +1055,11 @@ class _GstReferenceCard extends StatelessWidget {
 }
 
 class _TotalRow extends StatelessWidget {
-  const _TotalRow({required this.label, required this.value, this.emphasis = false});
+  const _TotalRow({
+    required this.label,
+    required this.value,
+    this.emphasis = false,
+  });
 
   final String label;
   final String value;
@@ -854,10 +1082,7 @@ class _TotalRow extends StatelessWidget {
           Expanded(
             child: Text(
               label,
-              style: style.copyWith(
-                fontFamily: null,
-                fontFeatures: null,
-              ),
+              style: style.copyWith(fontFamily: null, fontFeatures: null),
             ),
           ),
           Text(value, style: style),
