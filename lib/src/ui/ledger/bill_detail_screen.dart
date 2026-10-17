@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/discount.dart';
 import '../../core/enums.dart';
+import '../../core/phone.dart';
+import '../../messaging/bill_message.dart';
 import '../../models/bill.dart';
 import '../../providers/bill_providers.dart';
 import '../../providers/ledger_providers.dart';
@@ -10,7 +12,15 @@ import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
+import '../common/whatsapp_launch.dart';
 import 'void_dialog.dart';
+
+/// Same gap, same fallback as `lib/src/ui/muster/muster_screen.dart`'s
+/// `_businessName` and `lib/src/ui/workers/worker_detail_screen.dart`'s - no
+/// business-name field exists on `BusinessSettings` or `Session` today, so
+/// this reuses the one literal already established rather than inventing a
+/// second convention.
+const _businessName = 'My Business';
 
 /// One bill, in full: every line item (with its own discount, if it has
 /// one), the bill-level discount, the GST that was actually calculated into
@@ -75,7 +85,7 @@ class BillDetailScreen extends ConsumerWidget {
         .read(billControllerProvider)
         .voidBill(bill.id, by: by, reason: reason);
     ref.invalidate(billProvider(bill.id));
-    ref.invalidate(billsProvider(bill.partyId));
+    if (bill.partyId != null) ref.invalidate(billsProvider(bill.partyId!));
   }
 }
 
@@ -89,10 +99,23 @@ class _BillBody extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final party = ref.watch(ledgerPartyProvider(bill.partyId));
+    final party =
+        bill.partyId == null ? null : ref.watch(ledgerPartyProvider(bill.partyId!));
     final vocab = party == null
         ? null
         : ref.watch(ledgerVocabularyProvider(party.partyType));
+    final billedTo = bill.isWalkIn ? bill.customerName : party?.name;
+
+    // A walk-in bill is always a sale, so it reads with the customer
+    // direction's label even though it has no `LedgerParty` to read a
+    // `LedgerVocabulary` off of directly - see
+    // docs/messaging-requirements.md §7.3.
+    final directionLabel = bill.isWalkIn
+        ? ref.watch(ledgerVocabularyProvider(LedgerPartyType.customer)).billLabel
+        : (vocab?.billLabel ?? 'Bill');
+    final phoneDigits = toWhatsAppNumber(
+      bill.isWalkIn ? bill.customerPhone : party?.phone,
+    );
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
@@ -110,9 +133,17 @@ class _BillBody extends ConsumerWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${party?.name ?? ''} - ${Fmt.dayFull.format(bill.date)}',
+                    '${billedTo ?? ''} - ${Fmt.dayFull.format(bill.date)}'
+                    '${bill.isWalkIn ? ' (walk-in)' : ''}',
                     style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
+                  if (bill.isWalkIn &&
+                      bill.customerPhone != null &&
+                      bill.customerPhone!.isNotEmpty)
+                    Text(
+                      bill.customerPhone!,
+                      style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
                 ],
               ),
             ),
@@ -127,6 +158,28 @@ class _BillBody extends ConsumerWidget {
             message: 'Voided by ${bill.voidedBy ?? 'an admin'} on '
                 '${bill.voidedAt == null ? '' : Fmt.dayMedium.format(bill.voidedAt!)}'
                 ' - ${bill.voidReason ?? 'no reason recorded'}',
+          ),
+        ],
+        // No new role gate - anyone who can already open this screen and
+        // read these figures can also relay them onward (§7.2). Hidden
+        // outright for a voided bill (§7.4): its own totals are no longer
+        // what either side should be acting on.
+        if (!bill.isVoided) ...[
+          const SizedBox(height: 14),
+          WhatsAppSendButton(
+            label: 'Send via WhatsApp',
+            icon: Icons.chat_outlined,
+            disabledReason: phoneDigits == null ? missingPhoneReason : null,
+            onSend: (context) => sendWhatsAppMessage(
+              context,
+              phoneDigits: phoneDigits!,
+              text: buildBillMessage(
+                businessName: _businessName,
+                bill: bill,
+                directionLabel: directionLabel,
+                billedToName: billedTo ?? '',
+              ),
+            ),
           ),
         ],
         const SizedBox(height: 16),

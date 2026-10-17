@@ -3,9 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
+import '../../core/phone.dart';
+import '../../messaging/attendance_messages.dart';
+import '../../messaging/salary_slip_message.dart';
+import '../../models/attendance_entry.dart';
 import '../../models/payroll_result.dart';
 import '../../models/wage.dart';
 import '../../models/worker.dart';
+import '../../providers/attendance_providers.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/payroll_providers.dart';
 import '../../providers/repository_providers.dart';
@@ -13,11 +18,19 @@ import '../../providers/settings_providers.dart';
 import '../../providers/worker_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
+import '../common/whatsapp_launch.dart';
 import '../common/worker_avatar.dart';
 import '../ledger/ledger_screen.dart';
 import '../theme/status_style.dart';
 import 'wage_change_screen.dart';
 import 'worker_form_screen.dart';
+
+/// No business-name field exists anywhere in `BusinessSettings` or `Session`
+/// today - the same gap `lib/src/ui/muster/muster_screen.dart` already works
+/// around with its own `_businessName = 'My Business'` constant. Matching
+/// that exact fallback here rather than inventing a second convention; see
+/// this feature's final report for the gap itself.
+const _businessName = 'My Business';
 
 class WorkerDetailScreen extends ConsumerWidget {
   const WorkerDetailScreen({required this.workerId, super.key});
@@ -103,6 +116,14 @@ class WorkerDetailScreen extends ConsumerWidget {
             symbol: symbol,
             showWage: role.canViewWages,
           ),
+          // Today-scoped and cycle-independent, so it sits with identity, not
+          // with the cycle picker below it - see docs/messaging-requirements.md
+          // §2.1. Hidden, not disabled, when the role cannot mark attendance:
+          // the same gate marking itself already uses.
+          if (role.canMarkAttendance) ...[
+            const SizedBox(height: 10),
+            _SendTodayStatusButton(worker: worker),
+          ],
           const SizedBox(height: 14),
           _CyclePicker(cycleKey: cycleKey),
           const SizedBox(height: 14),
@@ -121,6 +142,17 @@ class WorkerDetailScreen extends ConsumerWidget {
                     _PayableCard(result: value, symbol: symbol)
                   else
                     const _HiddenForRoleNotice(),
+                  if (role.canMarkAttendance || role.canViewPayroll) ...[
+                    const SizedBox(height: 14),
+                    _MessagingCard(
+                      worker: worker,
+                      cycle: cycle,
+                      cycleKey: cycleKey,
+                      payroll: value,
+                      canSendMonthlyAttendance: role.canMarkAttendance,
+                      canSendSalarySlip: role.canViewPayroll,
+                    ),
+                  ],
                 ],
               ),
             _ => const Padding(
@@ -661,5 +693,161 @@ class _HiddenForRoleNotice extends StatelessWidget {
       icon: Icons.visibility_off_outlined,
       message: 'Payout and salary are hidden for your role.',
     );
+  }
+}
+
+/// "Send today's status" (`docs/messaging-requirements.md` §2.1) - reads
+/// today's mark (or its absence) the same way the Today screen and muster
+/// roll already do, and hands the rest to [buildDailyStatusMessage].
+class _SendTodayStatusButton extends ConsumerWidget {
+  const _SendTodayStatusButton({required this.worker});
+
+  final Worker worker;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final today = dateOnly(DateTime.now());
+    final entry =
+        ref.watch(entryForProvider((workerId: worker.id, date: today)));
+    final phoneDigits = toWhatsAppNumber(worker.phone);
+
+    return WhatsAppSendButton(
+      label: "Send today's status",
+      icon: Icons.today_outlined,
+      disabledReason: phoneDigits == null ? missingPhoneReason : null,
+      onSend: (context) => sendWhatsAppMessage(
+        context,
+        phoneDigits: phoneDigits!,
+        text: buildDailyStatusMessage(
+          workerName: worker.name,
+          date: today,
+          entry: entry,
+        ),
+      ),
+    );
+  }
+}
+
+/// "Send this month's attendance" and "Send salary slip"
+/// (`docs/messaging-requirements.md` §2.2, §3) - grouped in one card because
+/// both are scoped to whichever cycle `_CyclePicker` above has selected, the
+/// same data `_CycleSummaryCard`/`_PayableCard` already show. Each button is
+/// only built by the caller when its own role gate passes (see the `switch`
+/// in [WorkerDetailScreen.build]), so this widget only has to decide what to
+/// show when at least one of the two is true - never both false, which is
+/// why it has no "hidden for your role" branch of its own.
+class _MessagingCard extends ConsumerWidget {
+  const _MessagingCard({
+    required this.worker,
+    required this.cycle,
+    required this.cycleKey,
+    required this.payroll,
+    required this.canSendMonthlyAttendance,
+    required this.canSendSalarySlip,
+  });
+
+  final Worker worker;
+  final AttendanceCycle cycle;
+  final String cycleKey;
+  final PayrollResult payroll;
+  final bool canSendMonthlyAttendance;
+  final bool canSendSalarySlip;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final phoneDigits = toWhatsAppNumber(worker.phone);
+    final disabledReason = phoneDigits == null ? missingPhoneReason : null;
+    // The computed PayrollResult carries no lock state of its own - it is a
+    // fresh calculation, not a read of what was actually paid - so the
+    // "paid" wording in the slip must come from the same stream the Register
+    // already locks a day's editing against, not from `payroll.isLocked`.
+    final isLocked =
+        ref.watch(cycleLockedProvider(cycleKey)).valueOrNull ?? false;
+
+    return SectionCard(
+      title: 'Send to worker',
+      subtitle: 'Opens WhatsApp with the message ready to send',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (canSendMonthlyAttendance) ...[
+            WhatsAppSendButton(
+              label: "Send this month's attendance",
+              icon: Icons.event_note_outlined,
+              disabledReason: disabledReason,
+              onSend: (context) => _sendMonthlyAttendance(
+                context,
+                ref,
+                phoneDigits: phoneDigits!,
+              ),
+            ),
+            if (canSendSalarySlip) const SizedBox(height: 10),
+          ],
+          if (canSendSalarySlip)
+            WhatsAppSendButton(
+              label: 'Send salary slip',
+              icon: Icons.receipt_long_outlined,
+              disabledReason: disabledReason,
+              onSend: (context) => sendWhatsAppMessage(
+                context,
+                phoneDigits: phoneDigits!,
+                text: buildSalarySlipMessage(
+                  businessName: _businessName,
+                  workerName: worker.name,
+                  cycleLabel: Fmt.cycleLabel(cycleKey),
+                  asOf: dateOnly(DateTime.now()),
+                  result: payroll,
+                  isLocked: isLocked,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Walks every calendar day from the cycle's start up to today or the
+  /// cycle's own end, whichever is earlier (§2.2's locked default), filling
+  /// in each day's [AttendanceEntry] or leaving it `null` for a gap -
+  /// [buildMonthlyAttendanceMessage] does the grouping and wording, this just
+  /// assembles the list it needs.
+  Future<void> _sendMonthlyAttendance(
+    BuildContext context,
+    WidgetRef ref, {
+    required String phoneDigits,
+  }) async {
+    List<AttendanceEntry> cycleEntries;
+    try {
+      cycleEntries = await ref.read(cycleEntriesProvider(cycleKey).future);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load this cycle.\n$error')),
+        );
+      }
+      return;
+    }
+
+    final today = dateOnly(DateTime.now());
+    final rangeEnd = cycle.end.isBefore(today) ? cycle.end : today;
+    final byDate = {
+      for (final e in cycleEntries)
+        if (e.workerId == worker.id) e.dateKey: e,
+    };
+    final days = [
+      for (final d in cycle.days)
+        if (!d.isAfter(rangeEnd)) (d, byDate[dateKeyOf(d)]),
+    ];
+
+    final text = buildMonthlyAttendanceMessage(
+      businessName: _businessName,
+      workerName: worker.name,
+      cycleLabel: Fmt.cycleLabel(cycleKey),
+      cycleStart: cycle.start,
+      rangeEnd: rangeEnd,
+      days: days,
+    );
+    if (!context.mounted) return;
+    await sendWhatsAppMessage(context, phoneDigits: phoneDigits, text: text);
   }
 }

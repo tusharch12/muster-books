@@ -32,6 +32,10 @@ dependencies:
   share_plus: ^10.1.2
   path_provider: ^2.1.5
 
+  # WhatsApp deep links (worker and bill messaging) - see
+  # docs/messaging-requirements.md §1.
+  url_launcher: ^6.3.3
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
