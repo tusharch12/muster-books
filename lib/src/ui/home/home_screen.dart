@@ -5,22 +5,16 @@ import '../../core/attendance_cycle.dart';
 import '../../core/enums.dart';
 import '../../models/bill.dart';
 import '../../providers/attendance_providers.dart';
+import '../../providers/bill_providers.dart';
 import '../../providers/ledger_providers.dart';
 import '../../providers/repository_providers.dart';
 import '../../providers/settings_providers.dart';
 import '../common/formatters.dart';
 import '../common/state_views.dart';
-import '../ledger/quick_bill_screen.dart';
+import '../ledger/bill_detail_screen.dart';
+import '../ledger/create_bill_screen.dart';
 import '../today/today_screen.dart';
-
-/// The up-to-5 newest non-voided bills across every party, for the "Recent
-/// activity" strip below. A local provider rather than one living in
-/// `ledger_providers.dart` or `bill_providers.dart` because nothing else in
-/// the app needs this exact shape - it is this screen's own glance list, not
-/// a general-purpose feed another screen might also want.
-final _recentBillsProvider = StreamProvider<List<Bill>>(
-  (ref) => ref.watch(billRepositoryProvider).watchRecentBills(),
-);
+import 'activity_screen.dart';
 
 /// The screen the app now opens on.
 ///
@@ -73,7 +67,7 @@ class HomeScreen extends ConsumerWidget {
               const _LedgerSummarySection(),
               const _RecentActivitySection(),
               const SizedBox(height: 8),
-              _NewBillButton(),
+              const _QuickActionsRow(),
             ],
           ),
         ),
@@ -434,17 +428,23 @@ class _LedgerTotalCard extends StatelessWidget {
   }
 }
 
-/// Up to 5 newest bills, across every party. Omitted entirely for a brand
-/// new business with nothing posted yet - this is a glance list riding
-/// along the dashboard, not a primary screen that owes anyone an empty
-/// state of its own.
+/// Up to 5 newest bills, across every party, plus a "View all" link into
+/// [ActivityScreen] for the rest. Omitted entirely for a brand new business
+/// with nothing posted yet - this is a glance list riding along the
+/// dashboard, not a primary screen that owes anyone an empty state of its
+/// own. Deliberately capped at 5 rather than growing inline - a dashboard
+/// strip that can scroll to arbitrary length is not a glance anymore; the
+/// full, groupable history belongs on its own screen instead.
 class _RecentActivitySection extends ConsumerWidget {
   const _RecentActivitySection();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bills = ref.watch(_recentBillsProvider).valueOrNull ?? const [];
+    final bills = ref.watch(recentBillsProvider(5)).valueOrNull ?? const [];
     if (bills.isEmpty) return const SizedBox.shrink();
+
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -453,8 +453,24 @@ class _RecentActivitySection extends ConsumerWidget {
         for (var i = 0; i < bills.length; i++) ...[
           _RecentBillRow(bill: bills[i]),
           if (i != bills.length - 1)
-            Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant),
+            Divider(height: 1, color: scheme.outlineVariant),
         ],
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const ActivityScreen()),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              'View all ›',
+              style: text.labelLarge?.copyWith(
+                color: scheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -482,65 +498,106 @@ class _RecentBillRow extends ConsumerWidget {
     final tagColor = isCustomer ? scheme.primary : scheme.tertiary;
     final tag = isCustomer ? 'Billed · ${days}d' : 'Purchased · ${days}d';
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  party.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  tag,
-                  style: text.labelSmall?.copyWith(
-                    color: tagColor,
-                    fontWeight: FontWeight.w700,
-                    fontFamily: 'IBM Plex Mono',
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BillDetailScreen(billId: bill.id),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    party.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodyLarge?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    tag,
+                    style: text.labelSmall?.copyWith(
+                      color: tagColor,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: 'IBM Plex Mono',
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          // The bill's own gross total - not the party's net balance. The two
-          // are different numbers by design (a balance nets every bill and
-          // payment together; this is one bill), so they will not foot to
-          // each other and that is expected, not a bug.
-          Text(
-            Fmt.money(bill.total, symbol),
-            style: text.titleMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-              fontFamily: 'IBM Plex Mono',
-              fontFeatures: const [FontFeature.tabularFigures()],
+            const SizedBox(width: 10),
+            // The bill's own gross total - not the party's net balance. The two
+            // are different numbers by design (a balance nets every bill and
+            // payment together; this is one bill), so they will not foot to
+            // each other and that is expected, not a bug.
+            Text(
+              Fmt.money(bill.total, symbol),
+              style: text.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                fontFamily: 'IBM Plex Mono',
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-/// The one quick action every owner wants repeatable from the landing
-/// screen - straight into [QuickBillScreen], the same no-arg screen
-/// `app_shell.dart` already uses for the normal-user "Bills" tab.
-class _NewBillButton extends StatelessWidget {
-  const _NewBillButton();
+/// The two quick actions every owner wants repeatable from the landing
+/// screen - straight into [CreateBillScreen] with no intermediate party-list
+/// screen, one button per direction so there is no hidden "which way does
+/// this button bill" question the way the old single "New bill" button had.
+/// `partyId` left null on both: that is exactly the "pick or add a party on
+/// the next screen" path, same as `QuickBillScreen` itself used.
+///
+/// Hidden entirely rather than merely disabled when the role cannot create
+/// bills - the old button had no gate at all, which let a role without
+/// [Role.canCreateBills] open the create form only to find it could not be
+/// submitted. Matching the gate every other create entry point in the app
+/// already has (see `BillsTab`'s FAB) closes that gap.
+class _QuickActionsRow extends ConsumerWidget {
+  const _QuickActionsRow();
 
   @override
-  Widget build(BuildContext context) {
-    return OutlinedButton.icon(
-      onPressed: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const QuickBillScreen()),
-      ),
-      icon: const Icon(Icons.receipt_long_outlined),
-      label: const Text('New bill'),
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!ref.watch(roleProvider).canCreateBills) return const SizedBox.shrink();
+
+    return Row(
+      children: [
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    const CreateBillScreen(partyType: LedgerPartyType.customer),
+              ),
+            ),
+            icon: const Icon(Icons.post_add_outlined),
+            label: const Text('Create bill'),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    const CreateBillScreen(partyType: LedgerPartyType.supplier),
+              ),
+            ),
+            icon: const Icon(Icons.receipt_long_outlined),
+            label: const Text('Add purchase bill'),
+          ),
+        ),
+      ],
     );
   }
 }

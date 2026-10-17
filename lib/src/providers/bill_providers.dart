@@ -20,6 +20,16 @@ final billProvider = FutureProvider.family<Bill?, String>(
   (ref, id) => ref.watch(billRepositoryProvider).getBill(id),
 );
 
+/// The business's most recent bills across every party, newest first, voided
+/// ones excluded - backs both Home's 5-item glance strip and the full
+/// Activity screen, parameterized by how many to pull. See
+/// `BillRepository.watchRecentBills`'s own doc comment for the exclusion and
+/// ordering rules this is a thin wrapper over.
+final recentBillsProvider = StreamProvider.family<List<Bill>, int>(
+  (ref, limit) =>
+      ref.watch(billRepositoryProvider).watchRecentBills(limit: limit),
+);
+
 /// Posts and voids bills.
 ///
 /// Kept separate from [ledgerControllerProvider] in
