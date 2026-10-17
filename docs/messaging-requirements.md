@@ -1,392 +1,640 @@
-# Worker messaging — discussion document
+# Worker &amp; bill messaging — requirements (LOCKED)
 
-**Status: nothing locked yet.** This is the discovery document — the same
-shape as `billing-discussion.md` before the owner answered it. Nothing here
-should be built from directly; it exists so the owner can point at the right
-options and we end up with a `messaging-requirements.md` that reads like
-`billing-requirements.md` does today — a short list of locked decisions.
+**Status (2026-10-17): locked.** This used to be the discovery document for
+worker messaging only, with "nothing locked yet" at the top. The owner has
+now answered every data-model fork below, and the ask has grown to cover
+bills as well. This version reads like `billing-requirements.md` does today
+— a short list of decisions a tech lead can build from, plus one new section
+(§7) covering a piece of scope — sharing a bill — that the original document
+never touched at all.
+
+Nothing below should be read as "still open" unless it is explicitly marked
+as a default we chose on the owner's behalf rather than something they were
+asked.
+
+---
 
 ## Why this document exists
 
-The owner's request, in their own words:
+The owner's first request, in their own words:
 
 > "should add message a send feature, in which have to send a msg worker by
 > admin, present or absent per day and salary slip when the amount is
 > settle like, paying salary today so it send msg of break of salary"
 
-Read plainly, this is two asks:
+That request sat undecided while this document laid out the mechanism
+options. The owner then came back with a more concrete ask, which is what
+this version is built against:
 
-1. Admin tells a worker their attendance status for a day (present / absent).
-2. Admin tells a worker their pay break-up when their salary is paid.
+> "client to add whatsapp messaging system, like user can be send msg on
+> whatsapp to their workers still date attendence and full attendence of
+> month, and also share their payout with calculations, also bills."
 
-That sounds like one small feature. It is not. The reason is a fact about
-this app that was decided at the very start and has not changed: **workers
-have no login and no app on their phone.** That was a deliberate decision —
-owner-only access, no per-worker accounts — and it is still true today
-(confirmed by `lib/src/core/roles.dart`, which has exactly two roles, `admin`
-and `user`, both meaning *someone who signs in on the business's side*; there
-is no third role for a worker).
+Read plainly, that is four things, not two:
 
-That one fact rules out the two readings of "send a message" that would be
-easiest to build in most apps — a push notification, or an in-app inbox the
-worker opens. There is nothing on the worker's end to receive either. So
-"send a worker a message" can only mean one of a small number of real
-mechanisms, and **they cost wildly different amounts.** Section 1 below is
-the single most important thing in this document. Please read it before
-anything else.
+1. Send a worker their attendance status for a specific day.
+2. Send a worker their **full month's** attendance — not a tally number,
+   the whole month, date by date.
+3. Send a worker their payout/salary breakdown **with the calculation
+   shown** — not just the final rupee figure.
+4. Send a **bill** over WhatsApp — a sales bill to a customer, or a record
+   of a purchase bill to a supplier. New scope. Not mentioned anywhere in
+   the first draft of this document.
 
----
+One fact about this app has not changed and still drives everything below:
+**workers have no login and no app on their phone** (`lib/src/core/roles.dart`
+still has exactly two roles, both meaning "someone who signs in on the
+business's side"). So every message below still has to leave the app
+through the admin's own thumb, onto the recipient's ordinary phone — nothing
+here is a push notification or an in-app inbox.
 
-## 1. The mechanism fork — read this first
+The owner was then asked the one fork that actually changes the UX shape:
+share-sheet (can attach a PDF, but opens an app picker) versus a direct
+WhatsApp deep link (plain text only, jumps straight into WhatsApp).
 
-This app already has exactly one precedent for "get something out of the app
-and onto someone's phone": `lib/src/ui/muster/muster_export.dart`. It builds
-a PDF or CSV, hands it to the OS share sheet via `share_plus`, and the admin
-picks WhatsApp (or email, or anything else installed) to actually send it.
-No server. No new account anywhere. That pattern is `share_plus`'s
-`Share.shareXFiles(...)`, already wired and already shipping.
+> **The owner chose plain text, direct WhatsApp deep link, for everything.**
+> No PDFs, no share sheet, no backend, no paid SMS/WhatsApp Business API.
 
-Sending a worker a message about their attendance or their pay is the same
-kind of problem — text needs to leave the app and land on a specific phone —
-and there are exactly four real ways to do it:
-
-| # | Mechanism | Who actually presses "send" | New cost |
-|---|---|---|---|
-| 1 | **OS share sheet** (what `muster_export.dart` already does) | The **admin**, on their own phone, every single time | None — reuses `share_plus`, already in `pubspec.yaml` |
-| 2 | **WhatsApp deep link** (`wa.me/<number>?text=...`) | The **admin**, on their own WhatsApp, every single time | None — just a URL, no package |
-| 3 | **Real SMS via a paid gateway** (Twilio, MSG91, etc.) | **Nobody** — the app/backend sends it | A paid SMS provider account, per-message cost, and a Cloud Function or backend service — **none of which exist anywhere in this codebase today** |
-| 4 | **WhatsApp Business API** | **Nobody** — fully automated | Meta business verification, pre-approved message templates, a paid API contract, and backend infrastructure. By far the largest of the four. |
-
-The thing to notice: options 1 and 2 are "the app writes the words, the
-admin's own thumb sends it." Options 3 and 4 are "the app actually sends it,
-no human in the loop" — and that is a genuinely different and much bigger
-build, because this app has **no backend of any kind today**. Everything
-that exists is Flutter + Firestore, client-side.
-
-Put plainly: "add a message-send feature" sounds like a small addition.
-Under options 1–2 it is — a few days of work reusing a pattern that already
-ships. Under options 3–4 it is a new kind of project for this app: the first
-time it would depend on a paid third party and a server component.
-
-### Fork 1 — Sending mechanism
-
-| Option | What it is | Scope consequence |
-|---|---|---|
-| **A. OS share sheet** | App builds the message text, hands it to Android/iOS's native share sheet (same as the muster roll export today). Admin picks WhatsApp/SMS/email and taps send. | Cheapest. Ships this week, reusing `muster_export.dart`'s exact pattern. But it is the admin tapping send on their own device every single time — not the app sending anything by itself. |
-| **B. WhatsApp deep link** (`wa.me/<number>?text=`) | Narrower than A — specifically opens WhatsApp pre-filled with the worker's number and the message. Admin still taps send themselves, inside their own WhatsApp. | Also free to build (just a URL, no new package). But assumes every worker has WhatsApp, and that the admin is willing to send from their own personal/business WhatsApp number. |
-| **C. Real SMS (paid gateway)** | The app (or a small backend function) sends an actual text message. No human taps send. | Needs a paid SMS provider account and per-message cost, plus a backend piece (Cloud Function or similar) that does not exist in this project today. First backend component this app would ever have. |
-| **D. WhatsApp Business API** | True automated WhatsApp sending, no human involved, using Meta's business API. | Needs Meta business verification, pre-approved message templates, a paid API relationship, and backend infrastructure. The largest option by a wide margin — likely more build than the rest of this feature combined. |
-
-**This fork decides everything else in this document.** Several of the
-scenarios below only make sense for certain answers — they are marked.
+That one sentence is Fork 1, closed. It decides the shape of all three
+message types and the new bills section — see §8 for the full fork table,
+now written as decisions rather than open questions.
 
 ---
 
-## 2. What "send the attendance status" actually triggers
+## 1. The mechanism — locked to a WhatsApp deep link, plain text
 
-### 2.1 One worker, or everyone?
+This is now built, not debated, so the comparison with the other three
+mechanisms (OS share sheet, paid SMS gateway, WhatsApp Business API) that
+filled the first draft's §1 has been removed. What is being built:
 
-Three real scenarios, not one:
+```
+https://wa.me/<countrycode><10-digit number>?text=<url-encoded message>
+```
 
-- **One worker, on request.** Admin opens a worker's page, taps "send
-  status," the worker gets today's mark. This works under any mechanism.
-- **A bulk "send today's status to everyone" button.** This is the one that
-  needs careful thought, because of a fact mechanisms A and B both share:
-  **each worker needs their own message sent to their own number.** There is
-  no "send to 25 people at once" inside a share sheet or a `wa.me` link —
-  each is one recipient. So under mechanism A or B, a bulk send is not one
-  tap. It is either 25 separate share-sheet taps in a row, or some kind of
-  "next worker" queue the app walks the admin through, tap by tap. **This is
-  a real UX problem, not a detail to wave past** — an admin with 25 workers
-  is not going to tap "share" 25 times, every single day, by hand. Only
-  mechanisms C or D (true backend sending) make a genuine one-tap bulk send
-  possible.
-- **Nobody gets a message unless the admin asks for one, per worker, when
-  they want to.** The cheapest real scope: no bulk action at all in v1.
+Opened with `url_launcher`'s `launchUrl`. The admin's thumb still taps
+"send" inside their own WhatsApp — the app only pre-fills the chat box. No
+server, no new account, no paid API, no attached file of any kind (no PDF,
+no image) for any of the three message types or for bills.
 
-### 2.2 How often, and what's in it
+**New and genuinely missing:** `url_launcher` is **not** in `pubspec.yaml`
+today. Confirmed by reading it directly — the export/share dependencies
+present are `pdf`, `printing`, `csv`, `share_plus`, `path_provider`; no
+`url_launcher`. It must be added before any of this can be built. It is a
+small, free, well-maintained Flutter-team package with no backend
+implications — the "trivial, no new cost" category, not the "new kind of
+project" category the paid-gateway options would have been.
 
-- **Every day, for every worker?** Under mechanism A/B that means the admin
-  doing the share-sheet dance daily for every worker — see above. Unlikely
-  to actually get used, worth being honest about.
-- **Only on request** — the admin decides, worker by worker, when it is
-  worth sending. Far more realistic under A/B.
-- **Content: just today's mark**, e.g. "Present today" — or **today's mark
-  plus a running tally**, e.g. "Present today. 15 Present, 2 Absent so far
-  this month." The tally version is not a new calculation — the same
-  cycle-counting that already powers the muster roll and `PayrollResult`
-  answers it — but it does mean pulling a worker's whole-cycle record, not
-  just one day's mark, every time a message is composed.
-
-### 2.3 A rule that must carry over from attendance itself
-
-`AttendanceEntry` treats a missing mark as **"not marked," never "absent."**
-A worker whose attendance was simply forgotten for a day must never receive
-a message that says "Absent" — that would be the app inventing an answer
-nobody actually gave. Any attendance-status message must say "not marked
-yet" for a day with no record, exactly as the muster roll already does with
-its `--` code.
+If WhatsApp is not installed on the admin's phone, `launchUrl` either falls
+back to WhatsApp Web in a browser or fails outright, depending on platform —
+this is a `url_launcher` behaviour, not something this app controls. The
+only requirement on this app's side: if the launch fails, show a plain
+error ("Could not open WhatsApp") rather than doing nothing silently. This
+is a UX default, not a fork — it does not change the data model.
 
 ---
 
-## 3. What "salary slip when the amount is settled" actually triggers
+## 2. Attendance messaging — today's status, and the full month
 
-This half of the feature is cheaper than the attendance half, and worth
-saying plainly: **the numbers a payslip needs already exist.**
-`lib/src/models/payroll_result.dart` computes, per worker per cycle:
+Two separate actions, not one combined message. The owner's two asks
+("still date attendence" and "full attendence of month") are different
+shapes of the same underlying data and are kept as two buttons, so a short
+check-in and a full-month record don't fight each other inside one message.
 
-- `basePay`, `otPay`, `grossPay` (gross before deductions)
-- `lopDays` and the per-day rate used to work out loss-of-pay
-- `advances` and `deductions` (pulled from the worker's ledger)
-- `netPay` (what actually gets paid)
+### 2.1 Action one — "Send today's status"
 
-Every one of these is already shown on the worker-detail screen's "Payable"
-card (`_PayableCard` in `lib/src/ui/workers/worker_detail_screen.dart`). So a
-salary-slip message is very likely **"take this existing breakdown and
-format it as text (and maybe a PDF),"** not "compute something new." That is
-a meaningfully smaller build than the attendance-status half.
+On-demand, one worker at a time (ties to Fork 3 Option A from the original
+draft, now locked). Admin opens a worker, taps send, the worker gets:
 
-### 3.1 What "settled" means — and a real gap in what's already built
+- **"Ramesh Kumar — 17 Oct 2026: Present today."** if marked.
+- **"Ramesh Kumar — 17 Oct 2026: Half day."** / **"Weekly off today."** /
+  **"Holiday today."** etc. — the full status label
+  (`AttendanceStatus.label`), not the muster roll's short code. A code like
+  `HD` means nothing to a worker reading a text message; a code only
+  belongs on a printed register an admin is trained to read.
+- **"Ramesh Kumar — 17 Oct 2026: Not marked yet."** when there is no
+  `AttendanceEntry` for that day. **Never** "Absent" for a missing record —
+  this is not a new rule, it is the same rule `AttendanceEntry` already
+  lives by, and the muster roll already renders a missing mark as `--` for
+  exactly this reason (`lib/src/ui/muster/muster_export.dart`).
 
-`PayrollRepository` already has a `lock(result, {by})` method — the existing
-"this cycle is paid, now frozen" moment. Attendance for a locked cycle
-becomes read-only, and the worker-detail screen already shows a "Locked"
-chip when `result.isLocked` is true. This is the obvious trigger: **lock a
-cycle → offer to send the slip right there.**
+No new computation. This reads one day's `AttendanceEntry` (or its
+absence), the same read the Today screen and muster roll already do.
 
-**But there is a gap worth flagging plainly: nothing in the app's UI calls
-`.lock()` today.** It was checked directly — the only place `isLocked` is
-read is to show the chip; nowhere is there a button that actually locks a
-cycle. So "the moment the salary is paid" does not yet exist as a real
-action in this app. Building that button is not a messaging task, but
-messaging's most natural trigger depends on it existing, so it has to be
-built either alongside this feature or just before it, regardless of which
-mechanism fork is chosen.
+### 2.2 Action two — "Send this month's attendance"
 
-### 3.2 Three ways to trigger the message
+This is the piece the original document's Fork 3 only partly covered —
+that fork only considered a running tally ("15 Present, 2 Absent so far").
+The owner's new wording ("full attendence of month") asks for the complete
+month, date by date, not a count.
 
-- **Tied to `lock()`** — locking a cycle is the one "this is paid" moment,
-  and the message is offered on the same screen, same tap.
-- **A separate "mark paid and notify" action**, not reusing `lock()` — more
-  flexible (can notify for an informal cash payment that isn't a full cycle
-  lock yet), but now the app has two different "this is paid" signals that
-  can disagree with each other.
-- **On-demand, any time, paid or not** — admin can send any worker's current
-  breakdown whenever they like. Cheapest to build (reuses the existing card
-  verbatim), but the message could go out for a cycle that hasn't actually
-  been paid yet, so the wording has to make clear whether this is "what you
-  will be paid" or "what you were just paid" — those are different claims.
+**Still one WhatsApp text message** — there is no length problem in
+practice for roughly 30 lines of short status text, but "technically fits"
+is not the same as "readable," so the shape is specified precisely:
 
-### 3.3 Format: text, or a document
+- Pulled from the **current payroll cycle** — the same cycle already shown
+  on the worker-detail screen's Payable card and the same data the muster
+  roll and `markableWorkersProvider`/`cycleEntriesProvider` already compute.
+  No new attendance query, no new calculation — only new text formatting
+  over data that already exists.
+- **Grouped by run, not listed day by day with commas.** Consecutive days
+  sharing the same status collapse into one line with a date range and a
+  day count; a single day on its own, or a day that breaks a run, gets its
+  own line. Example, for a worker who joined mid-cycle with a mix of
+  statuses:
 
-- **Plain text** — "Ramesh Kumar, Sep 2026: Gross ₹9,000, Advance −₹2,000,
-  Fine −₹0, Net ₹7,000." Built entirely from fields that already exist on
-  `PayrollResult`. Fits directly into a share-sheet message or a `wa.me`
-  text parameter — no new package, no new layout.
-- **A PDF/image slip** — a formatted payslip, matching the muster roll's
-  existing PDF pattern (`pdf` and `printing` are already in `pubspec.yaml`
-  and already used in `MusterExport.buildPdf`). More official-looking, and
-  something the worker can keep — but it is genuinely new layout work, not
-  free reuse the way the text version is.
+  ```
+  Hazri Khata — Sharma Hardware
+  Ramesh Kumar — Attendance, Oct 2026 (1–17 Oct)
 
----
+  1–8 Oct: Present (8 days)
+  9 Oct: Weekly off
+  10–14 Oct: Present (5 days)
+  15 Oct: Absent
+  16 Oct: Not marked yet
+  17 Oct: Present
 
-## 4. Phone numbers — checked, not assumed
+  Total: 14 Present, 1 Absent, 1 Weekly off, 1 not marked.
+  ```
 
-`Worker.phone` **already exists** (`lib/src/models/worker.dart:37`), and it
-is **optional** — the add/edit worker form labels it "Phone (optional)" and
-the validator returns `null` (valid) for an empty field
-(`lib/src/ui/workers/worker_form_screen.dart`). So some workers on record
-today may genuinely have no number at all, and that is expected, not a bug.
-
-Two things worth flagging precisely, because they are small but concrete:
-
-1. **What happens when the admin tries to message a worker with no phone
-   number?** Two honest options: **block** the action with a message
-   pointing at "add a phone number first," or **prompt inline** — open a
-   small "add a number" field right there in the send dialog, so the admin
-   doesn't have to leave the screen, find the worker's edit form, save, and
-   come back. Either is small to build; the owner should pick one rather
-   than it being decided by whoever writes the code.
-2. **The stored number has no country code.** The form strips everything to
-   exactly 10 digits (`FilteringTextInputFormatter.digitsOnly`,
-   `LengthLimitingTextInputFormatter(10)`) and only *displays* a `+91` prefix
-   — it is not part of the stored value. That is completely fine for the
-   OS share sheet (option 1), which doesn't need a number at all, the admin
-   picks the recipient themselves. It matters for options 2–4, which need a
-   full international number (`wa.me/919811012345`, or an SMS gateway's
-   destination field) — so `+91` has to be assumed and prepended consistently
-   in one place, not re-typed at every call site. Small, but worth getting
-   right once rather than finding it wrong later on a bulk send.
+  This is the same run-length idea the muster roll's own per-day code row
+  already encodes, just rendered as full words and a date range instead of
+  a row of single-letter codes — "readable on a phone screen," not "a wall
+  of commas."
+- **A missing day is "Not marked yet," never "Absent,"** the same rule as
+  §2.1, applied line by line across the month, not just on the one day a
+  tally might have hidden it.
+- The message covers the cycle from its start date up to **today, or the
+  cycle's end date, whichever is earlier** — so mid-cycle this is "so far
+  this month," and after the cycle closes it is the whole month. This is a
+  reasonable default, not something the owner was explicitly asked; flagging
+  it as such because "which dates, exactly" is cheap to get wrong silently.
+- **Which cycle:** the action sends whichever cycle is currently on screen
+  (the same one the Payable card already shows) — there is no cycle picker
+  in v1. Default, not explicitly asked.
 
 ---
 
-## 5. Who can send — checked against `roles.dart`
+## 3. Salary-slip messaging — on demand, plain text, with the calculation shown
 
-Marking attendance is admin-only today (`Role.canMarkAttendance`). Seeing
-computed payroll — gross, deductions, net payable — is also admin-only
-(`Role.canViewPayroll`). The owner's own wording ("send msg worker by
-admin") matches both of these exactly, and **neither capability currently
-has a `Role.user => true` branch**, so this reads as fitting entirely under
-the existing admin-only split with no new `Role` getter needed:
+**Locked trigger: on-demand, any time** (Fork 4 Option C). This
+deliberately avoids the prerequisite the first draft flagged in its old
+§3.1: `PayrollRepository.lock()` exists as an interface method today, but
+**no screen calls it**. Building a "lock this cycle" button stays out of
+scope for this feature. If that button is ever built, tying the slip to
+`.lock()` (the old Fork 4 Option A) is a natural follow-up enhancement, not
+part of this lock.
 
-- Sending an attendance-status message → gated the same way as
-  `canMarkAttendance` (the thing being reported on is already admin-only to
-  produce).
-- Sending a salary slip → gated the same way as `canViewPayroll` (a normal
-  user cannot see this breakdown on screen today, so they should not be able
-  to send it to someone else either).
+**Locked format: plain text** (Fork 5 Option A), forced by Fork 1 anyway —
+there is no PDF attachment path once the mechanism is a `wa.me` text link.
 
-This is a reasonable read, not a certainty — flagging it as such.  One
-thing worth asking the owner directly: a normal `user` role **can** already
-view attendance (`canViewAttendance` is true for both roles) even though
-they cannot mark it. If the owner ever wants a supervisor-type user to be
-able to tell a worker "you were marked absent today" without being the one
-who marked it, that is a new capability, not something either existing
-getter covers. Worth a one-line confirmation, not a blocker.
+**"With calculations" (the owner's own phrase) means the breakdown, not
+just the final number.** The message must carry the same fields, in the
+same order, as the worker-detail screen's existing `_PayableCard`
+(`lib/src/ui/workers/worker_detail_screen.dart`) — this is not a new
+decision, it restates acceptance criterion 4 from the original draft's §8,
+which stays in force:
+
+```
+Hazri Khata — Sharma Hardware
+Ramesh Kumar — Payslip, Oct 2026 (as of 17 Oct 2026)
+
+Per day: ₹300.00
+Loss of pay (2 days): -₹600
+Base pay: ₹8,400
+Overtime (6h): +₹450
+Gross: ₹8,850
+Advances taken: -₹2,000
+Fines/deductions: -₹200
+Net payout: ₹6,650
+
+[closing line — see below]
+```
+
+Every figure above is read off `PayrollResult` verbatim — `perDay`,
+`lopDays`, `basePay`, `otPay`, `grossPay`, `advances`, `deductions`,
+`netPay` — exactly the fields `_PayableCard` already renders. No new
+computation anywhere in this feature.
+
+**The closing line must say whether this is a promise or a receipt**,
+because Fork 4 = C means the message can go out for a cycle that has not
+actually been paid:
+
+- If `PayrollRepository.isLocked(workerId, cycleKey)` is true: *"This has
+  been paid for this cycle."*
+- If not locked: *"This is the current calculation for this cycle — it may
+  still change before the cycle closes."*
+
+This is the same honesty problem the first draft flagged under Fork 4
+Option C and is carried forward unchanged, now as a locked requirement
+rather than an open question.
+
+---
+
+## 4. Phone numbers — three sources now, not one
+
+The original draft only had to deal with `Worker.phone`. Bills add two
+more, and all three need the same treatment:
+
+| Source | Where | Notes |
+| --- | --- | --- |
+| `Worker.phone` | `lib/src/models/worker.dart` | Optional. Form strips to exactly 10 digits (`digitsOnly` + `LengthLimitingTextInputFormatter(10)`); empty is valid. |
+| `LedgerParty.phone` | `lib/src/models/ledger.dart` | Optional, unvalidated at the model layer, same house rule as `Worker.phone`. Used for a bill against a real customer or supplier account. |
+| `Bill.customerPhone` | `lib/src/models/bill.dart` | Set only when `Bill.isWalkIn` (`partyId == null`) — a walk-in sale has no `LedgerParty` to read a phone from at all, so the bill carries its own. Unvalidated, same house rule. |
+
+**Locked: block the action, don't prompt inline** (Fork 6 Option A). A
+missing or malformed number disables the send action with a visible reason
+("No phone number on file" / "Phone number looks incomplete"). No inline
+"add a number here" field in v1 — the admin goes to the normal edit
+screen (worker edit, or the party's edit form) and comes back. This is the
+original Fork 6 answer, now explicitly extended to all three sources above,
+including the walk-in case which the first draft never had to consider.
+
+**Malformed is treated identically to missing**, for all three sources —
+not exactly 10 digits after stripping non-digit characters blocks the
+action exactly as an empty field does. This was already an acceptance
+criterion in the original draft's §8 and is unchanged.
+
+**New, genuinely missing: a single shared phone-formatting function.**
+Every one of the three sources stores a bare 10-digit number with no
+country code, and every `wa.me` link needs the full international form
+(`919811012345`, no `+`, no spaces). This must be **one function**, not
+three copies in three screens:
+
+```dart
+// Recommended location: lib/src/core/phone.dart
+// (core/ already holds the domain contracts with no Firestore/UI
+// dependency — the cycle resolver and the enums live there for the same
+// reason: this is a pure function every screen calls, not a widget.)
+String? toWhatsAppNumber(String? raw, {String countryCode = '91'});
+```
+
+Returns `null` for anything that isn't exactly 10 digits after stripping
+non-digit characters, so "is this number usable" and "what does the link
+look like" are answered in exactly one place, not re-typed at every call
+site — the same risk the first draft already flagged under its old §10,
+now actually load-bearing because there are three call sites instead of
+one.
+
+---
+
+## 5. Who can send — worker messaging only (bills have their own call, §7)
+
+Unchanged from the original draft, and still a reasonable reading rather
+than a certainty:
+
+- Sending an attendance-status message (today or the full month) is gated
+  the same way as `canMarkAttendance` — admin-only, because the thing being
+  reported on is already admin-only to produce.
+- Sending a salary slip is gated the same way as `canViewPayroll` —
+  admin-only, because a normal `Role.user` cannot see this breakdown on
+  screen today and should not be able to send it to someone else either.
+
+Neither `Role` getter currently has a `Role.user => true` branch for these,
+so nothing new needs to be built into `roles.dart` for worker messaging.
+One thing still worth a one-line confirmation from the owner, carried over
+unchanged from the first draft: a normal `user` **can** already view
+attendance (`canViewAttendance` is true for both roles) even though they
+cannot mark it — if the owner ever wants a supervisor-type user to relay
+"you were marked absent today" without being the one who marked it, that is
+a new capability, not something either existing getter covers.
 
 ---
 
 ## 6. Language and template — a preference, not a data-model fork
 
-This app's own house voice already leans toward real vernacular words where
-they fit — the project is named "Hazri Khata" (*hazri* = attendance, *khata*
-= account book) specifically because that is how an owner would say it, not
-how a product team would. A message that greets in English only ("Present
-today") may read oddly next to that. Worth asking the owner whether the
-message text should be Hindi, English, or a mix — but this is a wording
-default, changeable later with no effect on the data model, so it does not
-need to be answered before building starts. Default assumption unless told
-otherwise: plain English text, editable before sending (see below).
-
-Also worth noting for free: under mechanisms 1 and 2, the OS share sheet /
-WhatsApp compose box already lets the admin edit the text before actually
-tapping send. So "can the admin correct a wrong word before sending" is
-already true at no extra cost under those two mechanisms — it stops being
-free only under mechanisms 3–4, where there is no human looking at the
-message before it goes out, and a bad template becomes a bad message with
-nobody catching it.
+Still a wording default, not a decision this document needs to force before
+building starts. Default assumption unless told otherwise: **plain English
+text, editable before sending.** Because every message is a `wa.me` deep
+link, the admin always lands inside WhatsApp's own compose box with the
+text pre-filled and can correct a wrong word before actually tapping send —
+this is true for every message type in this document, including bills, at
+no extra cost.
 
 ---
 
-## 7. Decision forks
+## 7. New scope: sharing a bill over WhatsApp
 
-Ordered biggest-impact first. The owner can answer all of these in one
-sitting.
+This did not exist anywhere in the original document — it was scoped
+entirely around worker messaging. The owner's "also bills" is new ground,
+checked against the current `Bill` model and `bill_detail_screen.dart`
+directly rather than guessed at.
 
-### Fork 1 — Sending mechanism (the big one — see section 1 for full detail)
+### 7.1 Where the phone number comes from
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. OS share sheet | Reuses `muster_export.dart`'s exact pattern — app writes the text, admin's phone sends it through whichever app they pick. | Cheapest. Ships this week. Admin taps send every time; the app itself never sends anything. |
-| B. WhatsApp deep link | Opens WhatsApp pre-filled to the worker's number. | Also free to build. Assumes every worker has WhatsApp and the admin sends from their own number. |
-| C. Real SMS (paid gateway) | App/backend sends a text automatically, no tap needed. | Needs a paid SMS account and a backend function — the first backend piece this app would ever have. Ongoing per-message cost. |
-| D. WhatsApp Business API | Fully automated WhatsApp sending. | Needs Meta business verification, approved templates, a paid API relationship, backend infrastructure. The largest option by far. |
+A bill can exist two ways today (`lib/src/models/bill.dart`):
 
-### Fork 2 — Bulk sending (only a live question if Fork 1 is A or B)
+- **Party-backed** (`Bill.partyId` set) — the phone is `LedgerParty.phone`,
+  looked up via `ledgerPartyProvider`, exactly the pattern
+  `lib/src/ui/home/home_screen.dart`'s `_RecentBillRow` already uses to
+  resolve a bill's party.
+- **Walk-in** (`Bill.isWalkIn`, `partyId == null`) — there is no
+  `LedgerParty` at all; the phone (if any) is `Bill.customerPhone`, typed
+  directly on the bill.
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. One worker at a time only | Admin opens each worker, taps send, individually. No bulk button exists. | Cheapest. Honest about what A/B can actually do — no pretending 25 taps is "one button." |
-| B. A guided "send to next worker" queue | App walks the admin through every worker needing a message, one share-sheet tap each, with a "next" button between. | Still N taps, but no re-navigating to find each worker. Medium build. |
-| C. One digest message to an existing WhatsApp group | App composes one combined message (e.g. everyone's status) and the admin shares it once, to a group that already contains all the workers. | Cheap, but only works if such a group already exists, and it is no longer a message to *that worker's own number* — it's public to the whole group. |
-| D. No bulk sending in v1 | Attendance-status messaging ships as one-worker-at-a-time only. | Defer the UX problem entirely; revisit once it's clear the feature gets used daily. |
+Both go through the same `toWhatsAppNumber` helper from §4, and both block
+identically on missing or malformed numbers, per Fork 6.
 
-### Fork 3 — Attendance-status messaging: trigger, frequency and content
+### 7.2 Where the action lives, and who may use it
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. On-demand, today's mark only | Admin opens a worker any time, taps send, gets "Present today" (or "not marked yet"). | Cheapest. No tally, no schedule, no new data pulled beyond the one day. |
-| B. On-demand, today's mark + month tally | Same trigger, message also includes "15 Present, 2 Absent so far this month." | Still cheap — reuses existing cycle counting — but needs the whole-cycle record pulled every time, not just one day. |
-| C. Automatic daily broadcast to every worker | Every employed worker gets a message every day, with no admin tap. | Only realistic under Fork 1 = C or D. Under A/B there is no human willing to tap send 25 times daily — don't pick this unless a backend mechanism was also chosen. |
-| D. Skip attendance-status messaging in v1; ship salary slips only | The salary-slip half is cheaper and higher-stakes; attendance-status messaging is the harder half given the bulk-UX problem above. | Legitimate scope-cut — ship the clearly cheaper, clearly wanted half first. |
+**Checked, not assumed:** `BillDetailScreen` (`lib/src/ui/ledger/
+bill_detail_screen.dart`) is reachable today from four places —
+`activity_screen.dart`, `bills_tab.dart`, `home_screen.dart`'s recent-bills
+strip, and `ledger_screen.dart` — and **none of those four pushes, and
+nothing inside `BillDetailScreen` itself, gates entry by role.** The only
+role check anywhere on that screen today is on the void action
+(`role.canVoidLedgerEntries`, admin-only). Any signed-in user, admin or
+`Role.user`, can already open any bill and see every figure on it.
 
-### Fork 4 — Salary-slip trigger
+This raises the one new permissions question this feature introduces —
+the original document's §5 never had to ask it, because that section was
+only about worker messaging. Two readings:
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. Tied to `PayrollRepository.lock()` | Locking a cycle (freezing it as paid) is the one "paid" moment; the message is offered on that same screen. | Matches the owner's own words ("paying salary today") most precisely. Note: no screen calls `.lock()` today — that button must be built regardless, as part of this feature or just before it. |
-| B. A separate "mark paid and notify" action | A new, lighter "this is paid" flag, independent of `lock()`. | More flexible (covers informal/partial cash payments) but creates two different "paid" signals in the app that can disagree with each other. |
-| C. On-demand, any time | Admin sends any worker's current breakdown whenever, paid or not. | Cheapest — reuses the existing payable card verbatim — but the message must clearly say whether this is "what you will be paid" or "what you were paid," since nothing forces it to coincide with an actual payment. |
+- **Gate sharing the same as creating** (`Role.canCreateBills`) — but this
+  happens to be `true` for both roles already (the owner's confirmed
+  decision in `docs/billing-discussion.md`: a normal user posts bills
+  directly), so this option changes nothing in practice today.
+- **Gate sharing the same as viewing** — i.e., no new check at all: if a
+  role can already open `BillDetailScreen` and read every figure on it,
+  it can share the same figures onward. Sharing is reading, not writing.
 
-### Fork 5 — Salary-slip format
+**Our call: the second reading — no new permission check.** Reasoning: the
+bill's numbers are already fully visible to anyone who can reach this
+screen; a WhatsApp share button adds no information a `Role.user` could not
+already read and relay by hand. Tying it to `canCreateBills` would be
+tying a read action to a write capability for no reason the owner has
+given, and would need revisiting the moment a future role exists that can
+view bills but not create them — a case this app does not have today but
+the capability-getter pattern in `roles.dart` is explicitly designed to
+make cheap to add later. **This is our own call, not something the owner
+was asked — flagging it plainly, because it is the one place in this whole
+document where we are choosing on the owner's behalf rather than reporting
+their answer.**
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. Plain text only | "Ramesh Kumar, Sep 2026: Gross ₹9,000, Advance −₹2,000, Net ₹7,000." | Built entirely from existing `PayrollResult` fields. No new package, no layout work. |
-| B. PDF/image slip | A formatted payslip document, reusing the muster roll's existing PDF-building pattern. | New layout work (real, but bounded — the `pdf`/`printing` packages are already in the project). More official-looking; a worker can keep it. |
-| C. Both | Text as the message body, PDF as an optional attached document. | Sum of A + B's cost — the honest "nicest" option, not the cheapest one. |
+### 7.3 Message shape
 
-### Fork 6 — Missing phone number
+Mirrors `bill_detail_screen.dart`'s own rendering order exactly — nothing
+here is computed independently of what the screen already shows:
 
-| Option | What it is | Scope consequence |
-|---|---|---|
-| A. Block the action | Admin sees "no phone number on file" and the send button is disabled until one is added via the normal edit-worker screen. | Simplest; no new UI, just a disabled state and a clear reason. |
-| B. Prompt inline | A small "add a number" field appears right inside the send dialog, so the admin doesn't have to leave the screen. | One small new UI piece; saves a round trip, especially useful if this comes up often. |
+```
+Hazri Khata — Sharma Hardware
+Sales bill #337 — Sharma Traders
+17 Oct 2026
+
+1. Cement 20 bags x ₹450.00 = ₹9,000
+2. Transport x ₹1 = ₹200
+   Discount: -5% (-₹460)
+
+Item subtotal: ₹9,540
+Bill discount (-₹500): -₹500
+GST (18%): +₹1,627.20
+Total: ₹10,667.20
+
+Thank you for your business!
+```
+
+Decisions inside that shape:
+
+- **The direction label reuses `LedgerVocabulary.billLabel`** — "Sales
+  bill" for a customer, "Bill received" for a supplier's bill being
+  recorded — so a sales bill and a purchase bill read correctly rather than
+  both saying the generic "Bill." For a walk-in bill, which is always a
+  sale, the label is the customer-direction one.
+- **Line items are included, not just the subtotal/discount/GST/total
+  breakdown.** This is a call, not an owner answer — the task description
+  left it open deliberately. Reasoning: a bill is the one message type in
+  this document that the recipient may genuinely need to check against
+  what they bought, the way a paper bill is checked at a counter; a
+  totals-only message is fine for an internal reminder but is a worse bill.
+  If this turns out too long for some bills (a 20-line purchase order),
+  that is a real future problem, but not one to solve by guessing now.
+- **The name shown** is `bill.customerName` for a walk-in bill, the
+  party's name otherwise — exactly what `_BillBody.billedTo` already
+  computes on screen, reused rather than recomputed.
+- **The figures shown are `bill.itemSubtotal`, `bill.discount`,
+  `bill.taxAmount`/`gstPercent`, and `bill.total`** — the exact getters
+  `bill_detail_screen.dart` renders, in the same order, never a
+  separately-computed total.
+
+### 7.4 Can a voided bill be shared?
+
+**Our recommendation: no.** The send action is hidden (or disabled with a
+reason, matching the void state banner already on screen) once
+`bill.isVoided` is true. This is **our own call**, not an owner answer —
+flagging it as such. Reasoning: a voided bill is, by the app's own
+definition, a transaction the business is telling everyone to disregard
+(`VoidedBadge`, the void-reason banner already on `BillDetailScreen`).
+Sending its figures onward to a customer or supplier after voiding it
+risks exactly the confusion voiding was meant to resolve — "which total do
+I actually owe you, the one on this message or the one you told me was
+cancelled." If the owner wants the ability to re-send a voided bill
+(perhaps to show a supplier it was cancelled, with the void reason
+included), that is a different message entirely, not this one, and worth a
+one-line confirmation rather than silently building it.
 
 ---
 
-## 8. Acceptance criteria that don't depend on an unanswered fork
+## 8. Decision forks — all locked
 
-A few of these hold true no matter which fork answer comes back. Each is a
-starting state, an action and an observable outcome.
+The six forks from the first draft, each now closed. Tagged per the
+owner's own words where we have them, and marked as our own default where
+we are choosing on their behalf.
 
-1. A worker with no phone number on file (`Worker.phone == null` or empty)
-   cannot have a message sent to them without the admin first being blocked
-   or prompted to add one — the action never silently does nothing, and
-   never crashes.
-2. A worker whose stored phone number is not exactly 10 digits is treated
-   the same as having no number — the send action never attempts to reach
-   a malformed number.
-3. A worker with no attendance mark recorded for a given day receives a
-   message that says "not marked," never "Absent" — a missing record is
-   never read as an absence, matching the rule `AttendanceEntry` already
-   lives by.
-4. A salary-slip message for a worker/cycle shows the exact same gross,
-   LOP, advances, deductions and net figures as that worker's "Payable"
-   card on the worker-detail screen for the same cycle, at the same moment
-   — the message is never computed independently of `PayrollResult`.
-5. A signed-in `Role.user` (normal user) attempting to send either kind of
-   message is refused with a visible permission message, not a silent
-   no-op — matching how every other admin-only action in this app already
-   behaves.
-6. Composing a message never changes any stored attendance, payroll, or
-   ledger record — sending a message about a cycle has zero side effect on
-   that cycle's data.
+### Fork 1 — Sending mechanism → **B. WhatsApp deep link.** *(Owner-answered.)*
+
+> "The owner chose plain text, direct WhatsApp deep link, for everything.
+> No PDFs, no share sheet, no backend, no paid SMS/WhatsApp Business API."
+
+Applies uniformly to all three message types and to bills. Needs
+`url_launcher` added to `pubspec.yaml` — see §1. Free, no backend, no paid
+third party.
+
+### Fork 2 — Bulk sending → **D. No bulk sending in v1.** *(Our default.)*
+
+Not explicitly asked. Chosen because it is consistent with the "cheapest,
+most honest" framing the first draft already gave mechanism B — under a
+`wa.me` link there is no "send to 25 people at once," only 25 individual
+taps, and pretending otherwise with a "next worker" queue is a real UX
+build for a daily habit nobody has confirmed wanting yet. One
+worker/bill/slip at a time, admin taps send each time.
+
+### Fork 3 — Attendance-status content → **A and B, as two separate actions.** *(Owner-answered, extended by us.)*
+
+The owner's new wording ("still date attendence and full attendence of
+month") asks for both a single day and the full month — not a tally, which
+is what the original Fork 3 Option B offered. "Send today's status" and
+"Send this month's attendance" are kept as two buttons rather than merged
+into one message. See §2 for the exact text shape of each, including the
+run-length grouping decision for the month view, which is **our own call**
+on how to keep a full month's data readable in one text message rather
+than a wall of commas.
+
+### Fork 4 — Salary-slip trigger → **C. On-demand, any time.** *(Owner-answered.)*
+
+Deliberately avoids building a UI for `PayrollRepository.lock()`, which has
+no screen calling it today — that stays out of scope here. Fork 4 Option A
+(tied to `.lock()`) remains a natural future enhancement once a "lock this
+cycle" button exists, not something being built now. The message must say
+plainly whether the cycle is paid or still provisional — see §3.
+
+### Fork 5 — Salary-slip format → **A. Plain text.** *(Forced by Fork 1.)*
+
+"With calculations" (the owner's own phrase) means the actual breakdown —
+gross, OT, LOP, advances/deductions, net — shown as separate lines, not
+collapsed into the final number. Matches `_PayableCard`'s fields exactly.
+No PDF attachment, because Fork 1 rules that path out entirely.
+
+### Fork 6 — Missing/malformed phone → **A. Block the action.** *(Owner-answered, extended by us.)*
+
+Disabled send action with a clear reason, no inline add-number prompt in
+v1. Now covers **three** phone sources, not just `Worker.phone` — see §4:
+also `LedgerParty.phone` and `Bill.customerPhone` for a walk-in. Same
+"malformed counts as missing" rule applied to all three.
 
 ---
 
-## 9. Open questions carried forward, not yet answered
+## 9. Acceptance criteria — the full list to build against
+
+Every criterion below is a starting state, an action, and an observable
+outcome. This supersedes the original draft's §8 — it is the one list QA
+and the dev building this should work from, covering daily attendance,
+full-month attendance, the salary slip, and bill sharing together.
+
+**Mechanism and phone numbers (all message types)**
+
+1. Given a worker, party, or walk-in bill with no phone number on file (null
+   or empty after `toWhatsAppNumber` is applied), the relevant send action
+   is disabled with a visible reason ("No phone number on file") — the
+   action never silently does nothing, and never crashes.
+2. Given a stored phone number that is not exactly 10 digits after
+   stripping non-digit characters, the send action is disabled with the
+   same reason as a missing number — a malformed number is never passed to
+   a `wa.me` link.
+3. Given a worker with phone `9811012345`, when any send action is
+   triggered, the generated link is exactly
+   `https://wa.me/919811012345?text=<url-encoded message>`, opened via
+   `url_launcher`'s `launchUrl` — never `share_plus`, never a file
+   attachment of any kind.
+4. Composing any message of any type never writes to Firestore — no
+   attendance, payroll, ledger, or bill record changes as a side effect of
+   sending a message.
+5. A signed-in `Role.user` attempting to send an attendance-status message
+   or a salary slip is refused with a visible permission message, not a
+   silent no-op.
+
+**Daily attendance status**
+
+6. A worker marked `present` today receives "Present today" (or the
+   equivalent phrasing with the worker's name and today's date) when the
+   admin taps "Send today's status."
+7. A worker marked `halfDay`, `weeklyOff`, or `holiday` today receives the
+   full status label (e.g. "Half day," "Weekly off today"), never the
+   muster roll's short code (`HD`, `WO`).
+8. A worker with no `AttendanceEntry` for today receives a message that
+   says "Not marked yet" — never "Absent."
+
+**Full-month attendance**
+
+9. A worker present every day of a 17-day-old cycle with no gaps receives
+   one line: a single date range (e.g. "1–17 Oct: Present (17 days)"), not
+   17 separate lines.
+10. A worker with a mix of statuses across a cycle (e.g. 8 days present, 1
+    weekly off, 5 days present, 1 absent, 1 not marked, 1 present) receives
+    one line per run of identical consecutive status, in date order, each
+    showing its date range (or single date) and, for a multi-day run, a day
+    count.
+11. Any day with no `AttendanceEntry` inside the reported range appears as
+    "Not marked yet" in its own line or run — never folded into, or
+    mislabelled as, "Absent."
+12. The message's per-status day counts (e.g. "14 Present, 1 Absent") sum
+    to exactly the number of days in the reported range, and match what the
+    muster roll would show for the same worker and cycle.
+13. The reported range ends at today for a cycle still in progress, and at
+    the cycle's own end date once the cycle has closed — never a date past
+    either boundary.
+
+**Salary slip**
+
+14. A salary-slip message for a worker/cycle shows `perDay`, `lopDays` (if
+    monthly and > 0), `basePay`, `otPay`, `grossPay`, `advances`,
+    `deductions`, and `netPay` as separate lines, each matching exactly the
+    same figures `_PayableCard` shows for that worker and cycle at the same
+    moment — never a figure computed independently of `PayrollResult`.
+15. Given a cycle where `PayrollRepository.isLocked` is true, the message's
+    closing line states the cycle has been paid.
+16. Given a cycle where `isLocked` is false, the message's closing line
+    states this is the current calculation and may still change — never
+    phrased as a completed payment.
+
+**Bill sharing**
+
+17. Given a party-backed bill whose `LedgerParty.phone` is missing or
+    malformed, the "Send via WhatsApp" action on `BillDetailScreen` is
+    disabled with the same reason text as criterion 1/2.
+18. Given a walk-in bill (`Bill.isWalkIn`) whose `customerPhone` is missing
+    or malformed, the "Send via WhatsApp" action is disabled identically to
+    criterion 17 — a walk-in bill with no phone blocks exactly the same way
+    a party-backed bill with no phone does.
+19. Given a voided bill (`bill.isVoided == true`), the "Send via WhatsApp"
+    action is not shown (or is disabled), regardless of whether a phone
+    number is on file.
+20. Given an un-voided, party-backed sales bill with a valid phone, the
+    generated message's item subtotal, bill discount, GST amount, and total
+    exactly equal `bill.itemSubtotal`, `bill.discount?.amountOff(...)`,
+    `bill.taxAmount`, and `bill.total` as currently rendered on
+    `BillDetailScreen` for that same bill — never a figure computed a
+    second time independently.
+21. Given a sales bill (customer party or walk-in), the message's direction
+    label reads `LedgerVocabulary.billLabel` for the customer direction
+    ("Sales bill"); given a purchase bill (supplier party), it reads the
+    supplier direction's label ("Bill received") — never the generic
+    "Bill" for either.
+22. Any signed-in user who can already open `BillDetailScreen` for a given
+    bill (today: both `Role.admin` and `Role.user`, since nothing gates
+    entry to that screen) can also see and use the "Send via WhatsApp"
+    action on it — sharing is never gated more tightly than viewing.
+
+---
+
+## 10. Open questions carried forward, not yet answered
+
+Trimmed to what is genuinely still open after this lock — everything the
+first draft listed here that Fork 1–6 has since answered is removed.
 
 | Question | Why it matters | Current state |
-|---|---|---|
-| Should a sent message be logged anywhere (a "sent on 13 Oct, to this number" record), so the admin can check later whether they actually sent one? | Not asked by the owner. Cheap to add, easy to forget if decided silently either way. | Not answered. Assume **no log** unless the owner asks for one — under mechanisms 1–2 the app cannot even know for certain the admin actually tapped send inside WhatsApp, only that it handed off the share sheet. |
-| Does the business already have a WhatsApp group containing all its workers? | Only relevant to Fork 2 option C. | Not answered — ask only if Fork 2 is being considered. |
-| Is the message wording Hindi, English, or mixed? | Preference, not data model — see section 6. | Default: English, editable, unless told otherwise. |
+| --- | --- | --- |
+| Should a sent message be logged anywhere ("sent on 17 Oct, to this number")? | Cheap to add, easy to forget if decided silently either way. | Not answered. Assume **no log** unless the owner asks — under a `wa.me` deep link the app cannot even know for certain the admin actually tapped send inside WhatsApp, only that it handed off the pre-filled chat. |
+| A supervisor-type `user` relaying attendance without being the one who marked it. | Carried over from §5 — a real gap in the current admin-only gating if the owner ever wants it. | Not answered — ask only if it comes up. |
+| Can a voided bill ever be re-sent, carrying its void reason, for a supplier/customer who needs to see the cancellation itself? | Raised in §7.4 — different message from the one built here. | Not answered. Default: no send action at all for a voided bill. |
+| Is the message wording Hindi, English, or mixed? | Preference, not data model — see §6. | Default: English, editable, unless told otherwise. |
 
 ---
 
-## 10. What is already a sufficient building block, and what is genuinely missing
+## 11. What's genuinely new or missing as of this lock
 
-**Sufficient as-is:**
-- `Worker.phone` — exists, optional, validated to 10 digits. No model change
-  needed for mechanisms 1 or 2.
-- `PayrollResult` — already carries every number a salary slip needs
-  (`basePay`, `otPay`, `grossPay`, `lopDays`, `advances`, `deductions`,
-  `netPay`). A text slip is formatting, not new computation.
-- The share pattern in `muster_export.dart` (`share_plus`'s
-  `Share.shareXFiles` / the same package also supports plain-text sharing
-  without a file) — directly reusable for mechanism 1.
+**New dependency, trivial:**
+- `url_launcher` — not in `pubspec.yaml` today (confirmed by reading it
+  directly). Free, no backend, no paid relationship. Needed for every
+  `wa.me` deep link in this document.
 
-**Genuinely missing, regardless of which fork is chosen:**
-- A UI action that actually calls `PayrollRepository.lock()`. This exists
-  only as an interface method today; no screen wires it to a button. If
-  Fork 4 is answered "A," this has to be built first or alongside.
-- Any backend component at all. If Fork 1 is answered "C" or "D," this app
-  would be taking on its first server-side piece (a Cloud Function, or
-  equivalent) and its first paid third-party dependency. That is worth the
-  owner hearing plainly before picking C or D — it is a different kind of
-  project, not a bigger version of the same one.
-- A consistent place to turn a stored 10-digit number into a full
-  international number (prepending `+91`). Needed only for Fork 1 = B, C,
-  or D — not needed at all for Fork 1 = A.
+**New shared code, not yet written:**
+- A single phone-to-international-format function — recommended at
+  `lib/src/core/phone.dart`, signature `String? toWhatsAppNumber(String?
+  raw, {String countryCode = '91'})` — used by all three message types and
+  by bill sharing, so the "10 digits, no country code, treat malformed as
+  missing" rule lives in one place instead of three. See §4.
+
+**A decision made on the owner's behalf, worth a second look:**
+- §7.2 — sharing a bill is gated the same as *viewing* one (today: no role
+  check at all, since nothing gates entry to `BillDetailScreen`), not the
+  same as *creating* one (`Role.canCreateBills`). The two happen to produce
+  the same answer today because `canCreateBills` is already `true` for
+  both roles, but the reasoning differs and would diverge the moment a
+  view-only role exists. Flagged plainly in §7.2 as our call, not the
+  owner's.
+
+**Everything else needed already exists:** `Worker.phone`, `LedgerParty.phone`,
+`Bill.customerPhone`, `PayrollResult`'s full breakdown, `AttendanceEntry`'s
+"missing means not marked" rule, `LedgerVocabulary.billLabel`, and
+`Bill.itemSubtotal`/`discount`/`taxAmount`/`total` are all already built and
+need no model change for anything in this document — the work here is
+reading them and formatting text, not new computation anywhere.
